@@ -3,11 +3,6 @@ import {
   ApprovalStatus,
   AttendanceRecord,
   Employee,
-  INITIAL_ATTENDANCE,
-  INITIAL_EMPLOYEES,
-  INITIAL_LEAVE_REQUESTS,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_PAYROLL_BY_TENANT,
   LEGAL_ENTITIES,
   LeaveRequest,
   LeaveTypeCode,
@@ -16,9 +11,33 @@ import {
   PayrollRunState,
   PayrollStage,
   Persona,
+  SeedDataset,
   TaxRegime,
   TenantId,
+  createInitialSeedData,
 } from '../data/vetanosSeed';
+import {
+  addDaysIsoIst,
+  calculateWorkedHours,
+  currentFiscalYearLabelIst,
+  currentMonthLabelIst,
+  formatIsoDateDisplay,
+  formatIsoDateLong,
+  nowIstStamp,
+  nowIstTime,
+  todayDisplayIst,
+  todayIsoIst,
+} from '../utils/istDate';
+
+export {
+  addDaysIsoIst,
+  currentFiscalYearLabelIst,
+  currentMonthLabelIst,
+  formatIsoDateDisplay,
+  formatIsoDateLong,
+  todayDisplayIst,
+  todayIsoIst,
+};
 
 export type AppView = 'landing' | 'login' | 'workspace';
 export type WorkspaceModule = 'dashboard' | 'people' | 'attendance' | 'leave' | 'payroll';
@@ -29,17 +48,32 @@ export interface ToastMessage {
   detail?: string;
 }
 
-interface PersistedData {
-  employees: Employee[];
-  attendance: AttendanceRecord[];
-  leaveRequests: LeaveRequest[];
-  notifications: NotificationItem[];
-  payrollByTenant: Record<TenantId, PayrollRunState>;
-}
+type PersistedData = SeedDataset;
 
 const STORAGE_KEY = 'vetanos_halden_hrms_v1';
 const SESSION_KEY = 'vetanos_halden_session_v1';
 const VALID_MODULES: WorkspaceModule[] = ['dashboard', 'people', 'attendance', 'leave', 'payroll'];
+
+function attendanceKey(tenantId: TenantId, employeeId: string, date: string): string {
+  return `${tenantId}::${employeeId}::${date}`;
+}
+
+/**
+ * Deduplicates attendance records by (tenantId, employeeId, date) while preserving
+ * all distinct historical dates and keeping the first (most recent) entry per key.
+ */
+function deduplicateAttendance(records: AttendanceRecord[]): AttendanceRecord[] {
+  const seen = new Set<string>();
+  const result: AttendanceRecord[] = [];
+  for (const rec of records) {
+    if (!rec.date || !rec.employeeId || !rec.tenantId) continue;
+    const key = attendanceKey(rec.tenantId, rec.employeeId, rec.date);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(rec);
+  }
+  return result;
+}
 
 function parseHashRoute(): { view: AppView; activeModule: WorkspaceModule } {
   if (typeof window === 'undefined') {
@@ -88,78 +122,52 @@ function loadPersisted(): PersistedData {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedData>;
-      if (parsed.employees && parsed.attendance && parsed.leaveRequests && parsed.payrollByTenant) {
+      if (
+        Array.isArray(parsed.employees) &&
+        Array.isArray(parsed.attendance) &&
+        Array.isArray(parsed.leaveRequests) &&
+        parsed.payrollByTenant
+      ) {
+        const fallback = createInitialSeedData();
         return {
           employees: parsed.employees,
-          attendance: parsed.attendance,
+          attendance: deduplicateAttendance(parsed.attendance),
           leaveRequests: parsed.leaveRequests,
-          notifications: parsed.notifications ?? INITIAL_NOTIFICATIONS,
-          payrollByTenant: parsed.payrollByTenant,
+          notifications: Array.isArray(parsed.notifications)
+            ? parsed.notifications
+            : fallback.notifications,
+          payrollByTenant: {
+            ...fallback.payrollByTenant,
+            ...parsed.payrollByTenant,
+          },
         };
       }
     }
   } catch {
-    // fallback to seed
+    // fallback to fresh seed
   }
-  return {
-    employees: INITIAL_EMPLOYEES,
-    attendance: INITIAL_ATTENDANCE,
-    leaveRequests: INITIAL_LEAVE_REQUESTS,
-    notifications: INITIAL_NOTIFICATIONS,
-    payrollByTenant: INITIAL_PAYROLL_BY_TENANT,
-  };
+  return createInitialSeedData();
 }
 
-function getIstDateParts(date = new Date()) {
-  const formatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  const parts = formatter.formatToParts(date);
-  const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
-  return {
-    year: pick('year'),
-    month: pick('month'),
-    day: pick('day'),
-    hour: pick('hour'),
-    minute: pick('minute'),
-  };
-}
-
-export function todayIsoIst(): string {
-  const p = getIstDateParts();
-  return `${p.year}-${p.month}-${p.day}`;
-}
-
-export function todayDisplayIst(): string {
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(new Date());
-}
-
-function nowIstTime(): string {
-  const p = getIstDateParts();
-  return `${p.hour}:${p.minute}`;
-}
-
-function nowIstStamp(): string {
-  const d = new Date();
-  const dateStr = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  }).format(d);
-  return `${dateStr}, ${nowIstTime()} IST`;
+/**
+ * Checks whether targetEmployeeId reports directly or indirectly to managerEmployeeId
+ * within the same tenant's employee list (cycle-safe).
+ */
+function isInReportingSubtree(
+  tenantEmployees: Employee[],
+  managerEmployeeId: string | undefined,
+  targetEmployeeId: string
+): boolean {
+  if (!managerEmployeeId || managerEmployeeId === targetEmployeeId) return false;
+  const byId = new Map(tenantEmployees.map((e) => [e.id, e]));
+  const visited = new Set<string>();
+  let cur = byId.get(targetEmployeeId);
+  while (cur && cur.managerId && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    if (cur.managerId === managerEmployeeId) return true;
+    cur = byId.get(cur.managerId);
+  }
+  return false;
 }
 
 export function useHrmsStore() {
@@ -170,6 +178,8 @@ export function useHrmsStore() {
   const [personaId, setPersonaId] = useState<string>(() => loadSessionPersonaId());
   const [entityFilter, setEntityFilter] = useState<string>('ALL');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const todayIso = todayIsoIst();
 
   const syncHash = useCallback((nextView: AppView, nextModule: WorkspaceModule) => {
     if (typeof window === 'undefined') return;
@@ -244,10 +254,12 @@ export function useHrmsStore() {
     [tenantId]
   );
 
-  // Reset entity filter if switching tenants
+  // Reset entity filter if switching tenants or if selected entity doesn't belong to tenant
   useEffect(() => {
-    setEntityFilter('ALL');
-  }, [tenantId]);
+    if (entityFilter !== 'ALL' && !tenantEntities.some((e) => e.id === entityFilter)) {
+      setEntityFilter('ALL');
+    }
+  }, [entityFilter, tenantEntities]);
 
   const pushToast = useCallback((title: string, detail?: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -264,27 +276,39 @@ export function useHrmsStore() {
   const signInAs = useCallback(
     (id: string, targetModule: WorkspaceModule = 'dashboard') => {
       const next = PERSONAS.find((p) => p.id === id) ?? PERSONAS[0];
+      if (next.tenantId !== tenantId) {
+        setEntityFilter('ALL');
+      }
       setPersonaId(next.id);
       setActiveModuleState(targetModule);
       setViewState('workspace');
       syncHash('workspace', targetModule);
       pushToast(`Signed in as ${next.name}`, `${next.roleLabel} · ${next.tenantName}`);
     },
-    [pushToast, syncHash]
+    [pushToast, syncHash, tenantId]
   );
+
+  // Role capabilities (client-side demo RBAC; NOT a replacement for server-side authorization)
+  const canManagePeople = ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role);
+  const canApproveLeave = ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'].includes(
+    persona.role
+  );
+  const canMakePayroll = ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_ADMIN'].includes(persona.role);
+  const canReviewPayroll = ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_REVIEWER'].includes(
+    persona.role
+  );
+  const isEmployeeSelfService = persona.role === 'EMPLOYEE';
 
   // Scoped views by active tenant + optional legal entity filter
-  const employees = useMemo(
-    () =>
-      data.employees.filter(
-        (e) => e.tenantId === tenantId && (entityFilter === 'ALL' || e.entityId === entityFilter)
-      ),
-    [data.employees, tenantId, entityFilter]
-  );
-
   const allTenantEmployees = useMemo(
     () => data.employees.filter((e) => e.tenantId === tenantId),
     [data.employees, tenantId]
+  );
+
+  const employees = useMemo(
+    () =>
+      allTenantEmployees.filter((e) => entityFilter === 'ALL' || e.entityId === entityFilter),
+    [allTenantEmployees, entityFilter]
   );
 
   const attendance = useMemo(
@@ -295,6 +319,31 @@ export function useHrmsStore() {
     [data.attendance, tenantId, entityFilter]
   );
 
+  // Role-scoped attendance visibility (Employee sees self-only; other roles see tenant/entity scope)
+  const visibleAttendance = useMemo(() => {
+    if (isEmployeeSelfService && persona.employeeId) {
+      return data.attendance.filter(
+        (a) => a.tenantId === tenantId && a.employeeId === persona.employeeId
+      );
+    }
+    return attendance;
+  }, [attendance, data.attendance, isEmployeeSelfService, persona.employeeId, tenantId]);
+
+  // Date-aware current IST day attendance records
+  const todayAttendance = useMemo(
+    () => visibleAttendance.filter((a) => a.date === todayIso),
+    [visibleAttendance, todayIso]
+  );
+
+  // Strictly the logged-in persona's own attendance record for TODAY (IST) only
+  const selfTodayAttendance = useMemo(() => {
+    const targetEmpId = persona.employeeId ?? allTenantEmployees[0]?.id;
+    if (!targetEmpId) return undefined;
+    return data.attendance.find(
+      (a) => a.tenantId === tenantId && a.employeeId === targetEmpId && a.date === todayIso
+    );
+  }, [allTenantEmployees, data.attendance, persona.employeeId, tenantId, todayIso]);
+
   const leaveRequests = useMemo(
     () =>
       data.leaveRequests.filter(
@@ -303,19 +352,50 @@ export function useHrmsStore() {
     [data.leaveRequests, tenantId, entityFilter]
   );
 
+  // Role-scoped leave visibility (Employee sees self-only; other roles see tenant/entity scope)
+  const visibleLeaveRequests = useMemo(() => {
+    if (isEmployeeSelfService && persona.employeeId) {
+      return data.leaveRequests.filter(
+        (l) => l.tenantId === tenantId && l.employeeId === persona.employeeId
+      );
+    }
+    return leaveRequests;
+  }, [data.leaveRequests, isEmployeeSelfService, leaveRequests, persona.employeeId, tenantId]);
+
   const notifications = useMemo(
-    () => data.notifications.filter((n) => n.tenantId === tenantId),
-    [data.notifications, tenantId]
+    () =>
+      data.notifications.filter((n) => {
+        if (n.tenantId !== tenantId) return false;
+        if (isEmployeeSelfService && n.module === 'payroll') return false;
+        return true;
+      }),
+    [data.notifications, isEmployeeSelfService, tenantId]
   );
 
   const payrollRun = data.payrollByTenant[tenantId];
 
-  // Role capabilities
-  const canManagePeople = ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role);
-  const canApproveLeave = ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'].includes(persona.role);
-  const canMakePayroll = ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_ADMIN'].includes(persona.role);
-  const canReviewPayroll = ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_REVIEWER'].includes(persona.role);
-  const isEmployeeSelfService = persona.role === 'EMPLOYEE';
+  const canViewCompensation = useCallback(
+    (employeeId: string) => {
+      if (canManagePeople || canMakePayroll || canReviewPayroll) return true;
+      return Boolean(persona.employeeId && persona.employeeId === employeeId);
+    },
+    [canMakePayroll, canManagePeople, canReviewPayroll, persona.employeeId]
+  );
+
+  const canApproveForEmployee = useCallback(
+    (employeeId: string) => {
+      const target = allTenantEmployees.find((e) => e.id === employeeId);
+      if (!target) return false;
+      if (['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role)) {
+        return true;
+      }
+      if (persona.role === 'MANAGER') {
+        return isInReportingSubtree(allTenantEmployees, persona.employeeId, employeeId);
+      }
+      return false;
+    },
+    [allTenantEmployees, persona.employeeId, persona.role]
+  );
 
   const addEmployee = useCallback(
     (input: {
@@ -329,7 +409,21 @@ export function useHrmsStore() {
       taxRegime: TaxRegime;
       shift: Employee['shift'];
     }) => {
-      const entity = LEGAL_ENTITIES.find((e) => e.id === input.entityId) ?? tenantEntities[0];
+      if (!canManagePeople) {
+        pushToast('Permission required', 'Only HR Admin or Super Admin can onboard employees.');
+        return;
+      }
+
+      const entity =
+        tenantEntities.find((e) => e.id === input.entityId) ?? tenantEntities[0];
+      if (!entity) return;
+
+      const validManagerId =
+        input.managerId && allTenantEmployees.some((e) => e.id === input.managerId)
+          ? input.managerId
+          : null;
+
+      const today = todayIsoIst();
       const prefix = entity.code.split('-')[0];
       const seq = String(data.employees.length + 12).padStart(3, '0');
       const newEmp: Employee = {
@@ -341,9 +435,11 @@ export function useHrmsStore() {
         email: input.email.trim().toLowerCase(),
         department: input.department,
         designation: input.designation.trim(),
-        managerId: input.managerId,
-        location: `${entity.city}, ${entity.ptState === 'Karnataka' ? 'KA' : entity.ptState === 'Telangana' ? 'TG' : 'MH'}`,
-        joinDate: todayIsoIst(),
+        managerId: validManagerId,
+        location: `${entity.city}, ${
+          entity.ptState === 'Karnataka' ? 'KA' : entity.ptState === 'Telangana' ? 'TG' : 'MH'
+        }`,
+        joinDate: today,
         annualCtc: input.annualCtc,
         taxRegime: input.taxRegime,
         pan: `AVKPM${Math.floor(1000 + Math.random() * 8999)}R`,
@@ -356,14 +452,14 @@ export function useHrmsStore() {
       };
 
       const newAtt: AttendanceRecord = {
-        id: `att-${Date.now()}`,
+        id: `att-${newEmp.id}-${today}`,
         tenantId,
         entityId: entity.id,
         employeeId: newEmp.id,
-        date: todayIsoIst(),
+        date: today,
         checkIn: nowIstTime(),
         checkOut: null,
-        workedHours: 0.5,
+        workedHours: 0.1,
         shift: newEmp.shift,
         status: 'PRESENT',
       };
@@ -381,134 +477,180 @@ export function useHrmsStore() {
       setData((prev) => ({
         ...prev,
         employees: [newEmp, ...prev.employees],
-        attendance: [newAtt, ...prev.attendance],
+        attendance: deduplicateAttendance([newAtt, ...prev.attendance]),
         notifications: [newNotif, ...prev.notifications],
       }));
       pushToast(`${newEmp.name} added to directory`, `${newEmp.code} · ${entity.code}`);
     },
-    [data.employees.length, tenantEntities, tenantId, pushToast]
+    [allTenantEmployees, canManagePeople, data.employees.length, pushToast, tenantEntities, tenantId]
   );
 
   const toggleEmployeeTaxRegime = useCallback(
     (employeeId: string) => {
+      const target = data.employees.find((e) => e.id === employeeId && e.tenantId === tenantId);
+      if (!target) return;
+
+      const isSelf = persona.employeeId === employeeId;
+      if (!canMakePayroll && !canManagePeople && !isSelf) {
+        pushToast('Permission required', 'Only Payroll Admin, HR Admin, or the employee can switch tax regime.');
+        return;
+      }
+
+      if (payrollRun.stage === 'LOCKED' || payrollRun.stage === 'EXPORTED') {
+        pushToast('Payroll cycle locked', 'Reopen draft before changing employee tax regimes.');
+        return;
+      }
+
       setData((prev) => ({
         ...prev,
         employees: prev.employees.map((e) =>
-          e.id === employeeId ? { ...e, taxRegime: e.taxRegime === 'NEW' ? 'OLD' : 'NEW' } : e
+          e.id === employeeId && e.tenantId === tenantId
+            ? { ...e, taxRegime: e.taxRegime === 'NEW' ? 'OLD' : 'NEW' }
+            : e
         ),
       }));
       pushToast('Tax regime updated', 'Monthly TDS recalculated live.');
     },
-    [pushToast]
+    [canMakePayroll, canManagePeople, data.employees, payrollRun.stage, persona.employeeId, pushToast, tenantId]
   );
 
   const clockToggleSelf = useCallback(() => {
     const targetEmpId = persona.employeeId ?? allTenantEmployees[0]?.id;
     if (!targetEmpId) return;
-    const emp = data.employees.find((e) => e.id === targetEmpId);
+    const emp = data.employees.find((e) => e.id === targetEmpId && e.tenantId === tenantId);
     if (!emp) return;
 
-    const existing = data.attendance.find((a) => a.employeeId === targetEmpId);
+    const today = todayIsoIst();
     const current = nowIstTime();
+    const existingToday = data.attendance.find(
+      (a) => a.tenantId === tenantId && a.employeeId === targetEmpId && a.date === today
+    );
 
-    if (!existing) {
+    if (!existingToday) {
       const created: AttendanceRecord = {
-        id: `att-${Date.now()}`,
+        id: `att-${emp.id}-${today}`,
         tenantId,
         entityId: emp.entityId,
         employeeId: emp.id,
-        date: todayIsoIst(),
+        date: today,
         checkIn: current,
         checkOut: null,
         workedHours: 0.1,
         shift: emp.shift,
         status: 'PRESENT',
       };
-      setData((prev) => ({ ...prev, attendance: [created, ...prev.attendance] }));
-      pushToast('Clocked in', `${emp.name} checked in at ${current} IST`);
+      setData((prev) => ({
+        ...prev,
+        attendance: deduplicateAttendance([created, ...prev.attendance]),
+      }));
+      pushToast('Clocked in', `${emp.name} checked in at ${current} IST (${formatIsoDateDisplay(today)})`);
       return;
     }
 
-    if (!existing.checkIn) {
+    if (!existingToday.checkIn) {
       setData((prev) => ({
         ...prev,
         attendance: prev.attendance.map((a) =>
-          a.id === existing.id ? { ...a, checkIn: current, status: 'PRESENT', workedHours: 0.2 } : a
-        ),
-      }));
-      pushToast('Clocked in', `Recorded at ${current} IST`);
-    } else if (!existing.checkOut) {
-      setData((prev) => ({
-        ...prev,
-        attendance: prev.attendance.map((a) =>
-          a.id === existing.id
-            ? { ...a, checkOut: current, workedHours: Math.max(a.workedHours, 8.2) }
+          a.id === existingToday.id && a.date === today
+            ? { ...a, checkIn: current, status: 'PRESENT', workedHours: 0.1 }
             : a
         ),
       }));
-      pushToast('Clocked out', `Shift logged through ${current} IST`);
+      pushToast('Clocked in', `Recorded at ${current} IST (${formatIsoDateDisplay(today)})`);
+    } else if (!existingToday.checkOut) {
+      const computedHours = calculateWorkedHours(existingToday.checkIn, current);
+      setData((prev) => ({
+        ...prev,
+        attendance: prev.attendance.map((a) =>
+          a.id === existingToday.id && a.date === today
+            ? { ...a, checkOut: current, workedHours: computedHours }
+            : a
+        ),
+      }));
+      pushToast(
+        'Clocked out',
+        `Shift logged through ${current} IST (${computedHours.toFixed(1)}h on ${formatIsoDateDisplay(today)})`
+      );
     } else {
       setData((prev) => ({
         ...prev,
         attendance: prev.attendance.map((a) =>
-          a.id === existing.id ? { ...a, checkOut: null } : a
+          a.id === existingToday.id && a.date === today ? { ...a, checkOut: null } : a
         ),
       }));
-      pushToast('Shift resumed', 'Active check-in reopened for today.');
+      pushToast('Shift resumed', `Active check-in reopened for ${formatIsoDateDisplay(today)}.`);
     }
   }, [allTenantEmployees, data.attendance, data.employees, persona.employeeId, pushToast, tenantId]);
 
   const submitRegularization = useCallback(
-    (input: { employeeId: string; requestedCheckIn: string; requestedCheckOut: string; reason: string }) => {
-      const emp = data.employees.find((e) => e.id === input.employeeId);
+    (input: {
+      employeeId: string;
+      date?: string;
+      requestedCheckIn: string;
+      requestedCheckOut: string;
+      reason: string;
+    }) => {
+      const targetEmpId =
+        isEmployeeSelfService && persona.employeeId ? persona.employeeId : input.employeeId;
+      const emp = data.employees.find((e) => e.id === targetEmpId && e.tenantId === tenantId);
       if (!emp) return;
+
+      const targetDate = input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date)
+        ? input.date
+        : todayIsoIst();
+
       setData((prev) => {
-        const exists = prev.attendance.some((a) => a.employeeId === input.employeeId);
-        const updatedAtt = exists
-          ? prev.attendance.map((a) =>
-              a.employeeId === input.employeeId
-                ? {
-                    ...a,
-                    regularization: {
-                      reason: input.reason.trim(),
-                      requestedCheckIn: input.requestedCheckIn,
-                      requestedCheckOut: input.requestedCheckOut,
-                      status: 'PENDING' as ApprovalStatus,
-                    },
-                  }
-                : a
-            )
-          : [
-              {
-                id: `att-${Date.now()}`,
-                tenantId,
-                entityId: emp.entityId,
-                employeeId: emp.id,
-                date: todayIsoIst(),
-                checkIn: null,
-                checkOut: null,
-                workedHours: 0,
-                shift: emp.shift,
-                status: 'ABSENT' as const,
-                regularization: {
-                  reason: input.reason.trim(),
-                  requestedCheckIn: input.requestedCheckIn,
-                  requestedCheckOut: input.requestedCheckOut,
-                  status: 'PENDING' as ApprovalStatus,
+        const matchIdx = prev.attendance.findIndex(
+          (a) =>
+            a.tenantId === tenantId && a.employeeId === emp.id && a.date === targetDate
+        );
+
+        const nextAttendance =
+          matchIdx >= 0
+            ? prev.attendance.map((a, idx) =>
+                idx === matchIdx
+                  ? {
+                      ...a,
+                      regularization: {
+                        reason: input.reason.trim(),
+                        requestedCheckIn: input.requestedCheckIn,
+                        requestedCheckOut: input.requestedCheckOut,
+                        status: 'PENDING' as ApprovalStatus,
+                      },
+                    }
+                  : a
+              )
+            : deduplicateAttendance([
+                {
+                  id: `att-${emp.id}-${targetDate}`,
+                  tenantId,
+                  entityId: emp.entityId,
+                  employeeId: emp.id,
+                  date: targetDate,
+                  checkIn: null,
+                  checkOut: null,
+                  workedHours: 0,
+                  shift: emp.shift,
+                  status: 'ABSENT' as const,
+                  regularization: {
+                    reason: input.reason.trim(),
+                    requestedCheckIn: input.requestedCheckIn,
+                    requestedCheckOut: input.requestedCheckOut,
+                    status: 'PENDING' as ApprovalStatus,
+                  },
                 },
-              },
-              ...prev.attendance,
-            ];
+                ...prev.attendance,
+              ]);
 
         return {
           ...prev,
-          attendance: updatedAtt,
+          attendance: nextAttendance,
           notifications: [
             {
               id: `ntf-${Date.now()}`,
               tenantId,
               title: 'Attendance Regularization Requested',
-              detail: `${emp.name} requested ${input.requestedCheckIn}–${input.requestedCheckOut}.`,
+              detail: `${emp.name} requested ${input.requestedCheckIn}–${input.requestedCheckOut} for ${formatIsoDateDisplay(targetDate)}.`,
               timestamp: 'Just now',
               read: false,
               module: 'attendance',
@@ -517,33 +659,52 @@ export function useHrmsStore() {
           ],
         };
       });
-      pushToast('Regularization submitted', 'Queued for manager approval.');
+      pushToast(
+        'Regularization submitted',
+        `${formatIsoDateDisplay(targetDate)} · Queued for manager approval.`
+      );
     },
-    [data.employees, pushToast, tenantId]
+    [data.employees, isEmployeeSelfService, persona.employeeId, pushToast, tenantId]
   );
 
   const decideRegularization = useCallback(
     (attendanceId: string, decision: 'APPROVED' | 'REJECTED') => {
+      const target = data.attendance.find((a) => a.id === attendanceId && a.tenantId === tenantId);
+      if (!target || !target.regularization || target.regularization.status !== 'PENDING') return;
+
+      if (!canApproveForEmployee(target.employeeId)) {
+        pushToast(
+          'Approval restricted',
+          'You can only decide regularization requests within your approval scope.'
+        );
+        return;
+      }
+
+      const approvedHours = calculateWorkedHours(
+        target.regularization.requestedCheckIn,
+        target.regularization.requestedCheckOut
+      );
+
       setData((prev) => ({
         ...prev,
         attendance: prev.attendance.map((a) => {
-          if (a.id !== attendanceId || !a.regularization) return a;
+          if (a.id !== attendanceId || a.tenantId !== tenantId || !a.regularization) return a;
           return {
             ...a,
             checkIn: decision === 'APPROVED' ? a.regularization.requestedCheckIn : a.checkIn,
             checkOut: decision === 'APPROVED' ? a.regularization.requestedCheckOut : a.checkOut,
             status: decision === 'APPROVED' ? 'PRESENT' : a.status,
-            workedHours: decision === 'APPROVED' ? 9.0 : a.workedHours,
+            workedHours: decision === 'APPROVED' ? Math.max(0.5, approvedHours) : a.workedHours,
             regularization: { ...a.regularization, status: decision },
           };
         }),
       }));
       pushToast(
         decision === 'APPROVED' ? 'Regularization approved' : 'Regularization rejected',
-        'Attendance log updated.'
+        `Attendance log for ${formatIsoDateDisplay(target.date)} updated.`
       );
     },
-    [pushToast]
+    [canApproveForEmployee, data.attendance, pushToast, tenantId]
   );
 
   const applyLeave = useCallback(
@@ -555,8 +716,16 @@ export function useHrmsStore() {
       days: number;
       reason: string;
     }) => {
-      const emp = data.employees.find((e) => e.id === input.employeeId);
+      const targetEmpId =
+        isEmployeeSelfService && persona.employeeId ? persona.employeeId : input.employeeId;
+      const emp = data.employees.find((e) => e.id === targetEmpId && e.tenantId === tenantId);
       if (!emp) return;
+
+      if (input.days <= 0 || input.days > emp.leaveBalance[input.type]) {
+        pushToast('Leave balance error', 'Requested days exceed available leave balance.');
+        return;
+      }
+
       const req: LeaveRequest = {
         id: `lv-${Date.now()}`,
         tenantId,
@@ -578,7 +747,7 @@ export function useHrmsStore() {
             id: `ntf-${Date.now()}`,
             tenantId,
             title: `Leave Application: ${emp.name}`,
-            detail: `${input.days}d ${input.type} (${input.fromDate} to ${input.toDate})`,
+            detail: `${input.days}d ${input.type} (${formatIsoDateDisplay(input.fromDate)} – ${formatIsoDateDisplay(input.toDate)})`,
             timestamp: 'Just now',
             read: false,
             module: 'leave',
@@ -588,23 +757,33 @@ export function useHrmsStore() {
       }));
       pushToast('Leave request submitted', `${input.days} day(s) ${input.type} awaiting approval.`);
     },
-    [data.employees, pushToast, tenantId]
+    [data.employees, isEmployeeSelfService, persona.employeeId, pushToast, tenantId]
   );
 
   const decideLeave = useCallback(
     (leaveId: string, decision: 'APPROVED' | 'REJECTED') => {
-      const target = data.leaveRequests.find((l) => l.id === leaveId);
+      const target = data.leaveRequests.find((l) => l.id === leaveId && l.tenantId === tenantId);
       if (!target || target.status !== 'PENDING') return;
+
+      if (!canApproveForEmployee(target.employeeId)) {
+        pushToast(
+          'Approval restricted',
+          'You can only decide leave requests within your approval scope.'
+        );
+        return;
+      }
 
       setData((prev) => ({
         ...prev,
         leaveRequests: prev.leaveRequests.map((l) =>
-          l.id === leaveId ? { ...l, status: decision, decidedBy: persona.name } : l
+          l.id === leaveId && l.tenantId === tenantId
+            ? { ...l, status: decision, decidedBy: persona.name }
+            : l
         ),
         employees:
           decision === 'APPROVED'
             ? prev.employees.map((e) =>
-                e.id === target.employeeId
+                e.id === target.employeeId && e.tenantId === tenantId
                   ? {
                       ...e,
                       leaveBalance: {
@@ -623,11 +802,29 @@ export function useHrmsStore() {
           : 'Employee notified of decision.'
       );
     },
-    [data.leaveRequests, persona.name, pushToast]
+    [canApproveForEmployee, data.leaveRequests, persona.name, pushToast, tenantId]
   );
 
   const advancePayrollStage = useCallback(
     (nextStage: PayrollStage) => {
+      const curStage = payrollRun.stage;
+      const allowed =
+        (nextStage === 'DRAFT' && canMakePayroll) ||
+        (nextStage === 'CALCULATED' && curStage === 'DRAFT' && canMakePayroll) ||
+        (nextStage === 'REVIEWED' && curStage === 'CALCULATED' && canReviewPayroll) ||
+        (nextStage === 'LOCKED' && curStage === 'REVIEWED' && canMakePayroll) ||
+        (nextStage === 'EXPORTED' &&
+          (curStage === 'LOCKED' || curStage === 'EXPORTED') &&
+          (canMakePayroll || canReviewPayroll));
+
+      if (!allowed) {
+        pushToast(
+          'Role permission required',
+          `Current role (${persona.roleLabel}) cannot advance payroll to ${nextStage}.`
+        );
+        return;
+      }
+
       const stamp = nowIstStamp();
       setData((prev) => {
         const cur = prev.payrollByTenant[tenantId];
@@ -666,11 +863,24 @@ export function useHrmsStore() {
       };
       pushToast(labels[nextStage], `${payrollRun.monthLabel} · ${persona.name}`);
     },
-    [payrollRun.monthLabel, persona.name, pushToast, tenantId]
+    [
+      canMakePayroll,
+      canReviewPayroll,
+      payrollRun.monthLabel,
+      payrollRun.stage,
+      persona.name,
+      persona.roleLabel,
+      pushToast,
+      tenantId,
+    ]
   );
 
   const setEmployeeLop = useCallback(
     (employeeId: string, lopDays: number) => {
+      if (!canMakePayroll) return;
+      if (payrollRun.stage === 'LOCKED' || payrollRun.stage === 'EXPORTED') return;
+      if (!allTenantEmployees.some((e) => e.id === employeeId)) return;
+
       const clamped = Math.max(0, Math.min(15, lopDays));
       setData((prev) => {
         const cur = prev.payrollByTenant[tenantId];
@@ -686,15 +896,20 @@ export function useHrmsStore() {
         };
       });
     },
-    [tenantId]
+    [allTenantEmployees, canMakePayroll, payrollRun.stage, tenantId]
   );
 
-  const markNotificationRead = useCallback((id: string) => {
-    setData((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
-    }));
-  }, []);
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      setData((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) =>
+          n.id === id && n.tenantId === tenantId ? { ...n, read: true } : n
+        ),
+      }));
+    },
+    [tenantId]
+  );
 
   const markAllNotificationsRead = useCallback(() => {
     setData((prev) => ({
@@ -707,14 +922,11 @@ export function useHrmsStore() {
 
   const resetDemoData = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
-    setData({
-      employees: INITIAL_EMPLOYEES,
-      attendance: INITIAL_ATTENDANCE,
-      leaveRequests: INITIAL_LEAVE_REQUESTS,
-      notifications: INITIAL_NOTIFICATIONS,
-      payrollByTenant: INITIAL_PAYROLL_BY_TENANT,
-    });
-    pushToast('Demo data restored', 'Seeded Meridian Cloud & Apex FinTech records reset.');
+    setData(createInitialSeedData());
+    pushToast(
+      'Demo data restored',
+      `Seeded Meridian Cloud & Apex FinTech records refreshed for ${currentMonthLabelIst()}.`
+    );
   }, [pushToast]);
 
   return {
@@ -729,10 +941,15 @@ export function useHrmsStore() {
     tenantEntities,
     entityFilter,
     setEntityFilter,
+    todayIso,
     employees,
     allTenantEmployees,
     attendance,
+    visibleAttendance,
+    todayAttendance,
+    selfTodayAttendance,
     leaveRequests,
+    visibleLeaveRequests,
     notifications,
     payrollRun,
     canManagePeople,
@@ -740,6 +957,8 @@ export function useHrmsStore() {
     canMakePayroll,
     canReviewPayroll,
     isEmployeeSelfService,
+    canViewCompensation,
+    canApproveForEmployee,
     addEmployee,
     toggleEmployeeTaxRegime,
     clockToggleSelf,

@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Check, Plus, X } from 'lucide-react';
 import { ApprovalStatus, LeaveTypeCode, PUBLIC_HOLIDAYS } from '../../data/vetanosSeed';
-import { HrmsStore } from '../../state/useHrmsStore';
+import { HrmsStore, addDaysIsoIst } from '../../state/useHrmsStore';
 import {
   EmptyState,
   KpiStrip,
@@ -32,25 +32,26 @@ export function LeaveModule({ store }: LeaveModuleProps) {
   const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
   const [applyOpen, setApplyOpen] = useState(false);
 
-  const defaultEmp =
-    store.allTenantEmployees.find((e) => e.id === store.persona.employeeId) ??
-    store.employees[0];
+  const activeEmp =
+    store.allTenantEmployees.find(
+      (e) => e.id === (store.persona.employeeId ?? store.employees[0]?.id)
+    ) ?? store.employees[0];
 
-  const [empId, setEmpId] = useState(defaultEmp?.id ?? '');
+  const [empId, setEmpId] = useState(activeEmp?.id ?? '');
   const [leaveType, setLeaveType] = useState<LeaveTypeCode>('PL');
-  const [fromDate, setFromDate] = useState('2026-04-28');
-  const [toDate, setToDate] = useState('2026-04-29');
+  const [fromDate, setFromDate] = useState(() => store.todayIso);
+  const [toDate, setToDate] = useState(() => addDaysIsoIst(store.todayIso, 1));
   const [reason, setReason] = useState('');
   const [formErr, setFormErr] = useState('');
 
-  const activeEmp =
-    store.allTenantEmployees.find((e) => e.id === (store.persona.employeeId ?? store.employees[0]?.id)) ??
-    store.employees[0];
+  useEffect(() => {
+    setEmpId(activeEmp?.id ?? '');
+  }, [activeEmp?.id, store.tenantId]);
 
   const filteredRequests = useMemo(
     () =>
-      store.leaveRequests.filter((r) => (filter === 'ALL' ? true : r.status === filter)),
-    [store.leaveRequests, filter]
+      store.visibleLeaveRequests.filter((r) => (filter === 'ALL' ? true : r.status === filter)),
+    [store.visibleLeaveRequests, filter]
   );
 
   const tenantStates = useMemo(
@@ -64,17 +65,18 @@ export function LeaveModule({ store }: LeaveModuleProps) {
   );
 
   const calcDays = (start: string, end: string) => {
-    const s = new Date(start);
-    const e = new Date(end);
-    if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return 0;
-    return Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+    const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(start);
+    const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(end);
+    if (!m1 || !m2) return 0;
+    const s = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+    const e = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+    if (e < s) return 0;
+    return Math.round((e - s) / (1000 * 60 * 60 * 24)) + 1;
   };
 
   const handleApply = (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveEmpId = store.isEmployeeSelfService
-      ? (activeEmp?.id ?? empId)
-      : empId;
+    const effectiveEmpId = store.isEmployeeSelfService ? (activeEmp?.id ?? empId) : empId;
     const targetEmp = store.allTenantEmployees.find((x) => x.id === effectiveEmpId) ?? activeEmp;
     if (!targetEmp) return;
     const days = calcDays(fromDate, toDate);
@@ -113,12 +115,16 @@ export function LeaveModule({ store }: LeaveModuleProps) {
     <div className="space-y-6">
       <PageHeader
         eyebrow="Time & Leave · Statutory & Company Leave Ledger"
-        title="Leave Management & Holidays"
+        title={
+          store.isEmployeeSelfService ? 'My Leave & Holidays' : 'Leave Management & Holidays'
+        }
         actions={
           <button
             type="button"
             onClick={() => {
               setEmpId(activeEmp?.id ?? '');
+              setFromDate(store.todayIso);
+              setToDate(addDaysIsoIst(store.todayIso, 1));
               setFormErr('');
               setApplyOpen(true);
             }}
@@ -227,6 +233,7 @@ export function LeaveModule({ store }: LeaveModuleProps) {
                 {filteredRequests.map((lv) => {
                   const emp = store.allTenantEmployees.find((e) => e.id === lv.employeeId);
                   const st = leaveStatusMeta(lv.status);
+                  const canDecide = store.canApproveForEmployee(lv.employeeId);
                   return (
                     <div key={lv.id} className="p-4 space-y-2.5">
                       <div className="flex items-start justify-between gap-3">
@@ -248,7 +255,7 @@ export function LeaveModule({ store }: LeaveModuleProps) {
                       {lv.decidedBy && (
                         <div className="text-[11.5px] text-[#7b7f8a]">Decided by {lv.decidedBy}</div>
                       )}
-                      {lv.status === 'PENDING' && store.canApproveLeave && (
+                      {lv.status === 'PENDING' && canDecide && (
                         <div className="pt-2 border-t border-[#e6e7ea] flex items-center gap-2">
                           <button
                             type="button"
@@ -289,6 +296,7 @@ export function LeaveModule({ store }: LeaveModuleProps) {
                     {filteredRequests.map((lv) => {
                       const emp = store.allTenantEmployees.find((e) => e.id === lv.employeeId);
                       const st = leaveStatusMeta(lv.status);
+                      const canDecide = store.canApproveForEmployee(lv.employeeId);
                       return (
                         <tr key={lv.id} className="hover:bg-[#fafbfc]">
                           <td className="py-3 px-4">
@@ -315,7 +323,7 @@ export function LeaveModule({ store }: LeaveModuleProps) {
                             )}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            {lv.status === 'PENDING' && store.canApproveLeave ? (
+                            {lv.status === 'PENDING' && canDecide ? (
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
@@ -355,7 +363,9 @@ export function LeaveModule({ store }: LeaveModuleProps) {
               <CalendarDays className="w-4 h-4 text-[#2b8bf2]" />
               <span>2026 Indian Holidays</span>
             </h2>
-            <span className="text-[12px] text-[#7b7f8a] tabular-nums">{relevantHolidays.length} dates</span>
+            <span className="text-[12px] text-[#7b7f8a] tabular-nums">
+              {relevantHolidays.length} dates
+            </span>
           </div>
           <div className="divide-y divide-[#e6e7ea] max-h-[420px] overflow-y-auto">
             {relevantHolidays.map((h) => (

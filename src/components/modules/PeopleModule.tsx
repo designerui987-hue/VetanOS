@@ -305,12 +305,21 @@ export function PeopleModule({ store }: PeopleModuleProps) {
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="font-medium text-[#14161c] tabular-nums">
-                        {formatINR(emp.annualCtc)}
-                      </div>
-                      <div className="text-[#7b7f8a]">
-                        {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
-                      </div>
+                      {store.canViewCompensation(emp.id) ? (
+                        <>
+                          <div className="font-medium text-[#14161c] tabular-nums">
+                            {formatINR(emp.annualCtc)}
+                          </div>
+                          <div className="text-[#7b7f8a]">
+                            {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-[#7b7f8a]">Compensation</div>
+                          <div className="text-[#7b7f8a]">Restricted</div>
+                        </>
+                      )}
                     </div>
                   </div>
                 </button>
@@ -368,10 +377,18 @@ export function PeopleModule({ store }: PeopleModuleProps) {
                         <div className="text-[12px] text-[#7b7f8a]">{ent?.ptState}</div>
                       </td>
                       <td className="py-3 px-4 text-[13px] text-[#14161c]">
-                        {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
+                        {store.canViewCompensation(emp.id)
+                          ? emp.taxRegime === 'NEW'
+                            ? 'New Regime'
+                            : 'Old Regime'
+                          : '—'}
                       </td>
                       <td className="py-3 px-4 text-right font-medium tabular-nums text-[#14161c]">
-                        {formatINR(emp.annualCtc)}
+                        {store.canViewCompensation(emp.id) ? (
+                          formatINR(emp.annualCtc)
+                        ) : (
+                          <span className="font-normal text-[#7b7f8a]">Restricted</span>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <StatusLabel tone={st.tone}>{st.label}</StatusLabel>
@@ -448,128 +465,170 @@ export function PeopleModule({ store }: PeopleModuleProps) {
           ) : undefined
         }
         footer={
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedEmpId(null);
-              store.setActiveModule('payroll');
-            }}
-            className="w-full h-[44px] bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium cursor-pointer transition-colors"
-          >
-            Inspect Full Payslip in Payroll
-          </button>
+          selectedEmp && store.canViewCompensation(selectedEmp.id) ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedEmpId(null);
+                store.setActiveModule('payroll');
+              }}
+              className="w-full h-[44px] bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium cursor-pointer transition-colors"
+            >
+              Inspect Full Payslip in Payroll
+            </button>
+          ) : undefined
         }
       >
-        {selectedEmp && selectedProfileMeta && (
-          <>
-            {/* Employment Metadata */}
-            <div className="grid grid-cols-2 gap-y-4 gap-x-4 text-[13.5px]">
-              <div>
-                <div className="text-[12px] text-[#7b7f8a]">Legal Entity</div>
-                <div className="font-medium text-[#14161c]">{selectedProfileMeta.ent?.name}</div>
-              </div>
-              <div>
-                <div className="text-[12px] text-[#7b7f8a]">Department</div>
-                <div className="font-medium text-[#14161c]">{selectedEmp.department}</div>
-              </div>
-              <div>
-                <div className="text-[12px] text-[#7b7f8a]">Reporting Manager</div>
-                <div className="font-medium text-[#14161c]">
-                  {selectedProfileMeta.manager?.name ?? 'Board / Top Level'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[12px] text-[#7b7f8a]">Joined</div>
-                <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.joinDate}</div>
-              </div>
-              <div>
-                <div className="text-[12px] text-[#7b7f8a]">PAN (Statutory)</div>
-                <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.pan}</div>
-              </div>
-              <div>
-                <div className="text-[12px] text-[#7b7f8a]">EPF UAN</div>
-                <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.uan}</div>
-              </div>
-            </div>
+        {selectedEmp && selectedProfileMeta && (() => {
+          const canSeeComp = store.canViewCompensation(selectedEmp.id);
+          const payrollLocked =
+            store.payrollRun.stage === 'LOCKED' || store.payrollRun.stage === 'EXPORTED';
+          const canToggleRegime =
+            !payrollLocked &&
+            (store.canMakePayroll ||
+              store.canManagePeople ||
+              selectedEmp.id === store.persona.employeeId);
 
-            {/* Compensation & Tax Regime */}
-            <div className="border-t border-[#e6e7ea] pt-5">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-[14.5px] font-medium text-[#14161c] m-0">
-                  Monthly INR Breakdown
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => store.toggleEmployeeTaxRegime(selectedEmp.id)}
-                  className="text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
-                >
-                  Switch to {selectedEmp.taxRegime === 'NEW' ? 'Old' : 'New'} Regime
-                </button>
-              </div>
-              <div className="border border-[#e6e7ea] divide-y divide-[#e6e7ea] text-[13.5px]">
-                <div className="px-3.5 py-2.5 flex justify-between">
-                  <span className="text-[#7b7f8a]">Annual CTC</span>
-                  <span className="font-medium tabular-nums">
-                    {formatINR(selectedEmp.annualCtc)}
-                  </span>
+          return (
+            <>
+              {/* Employment Metadata */}
+              <div className="grid grid-cols-2 gap-y-4 gap-x-4 text-[13.5px]">
+                <div>
+                  <div className="text-[12px] text-[#7b7f8a]">Legal Entity</div>
+                  <div className="font-medium text-[#14161c]">{selectedProfileMeta.ent?.name}</div>
                 </div>
-                <div className="px-3.5 py-2.5 flex justify-between">
-                  <span className="text-[#7b7f8a]">Monthly Gross</span>
-                  <span className="tabular-nums">
-                    {formatINR(selectedProfileMeta.pay.grossMonthly)}
-                  </span>
+                <div>
+                  <div className="text-[12px] text-[#7b7f8a]">Department</div>
+                  <div className="font-medium text-[#14161c]">{selectedEmp.department}</div>
                 </div>
-                <div className="px-3.5 py-2.5 flex justify-between">
-                  <span className="text-[#7b7f8a]">
-                    EPF + PT ({selectedProfileMeta.ent?.ptState}) + ESIC
-                  </span>
-                  <span className="tabular-nums">
-                    −
-                    {formatINR(
-                      selectedProfileMeta.pay.epfEmployee +
-                        selectedProfileMeta.pay.professionalTax +
-                        selectedProfileMeta.pay.esicEmployee
-                    )}
-                  </span>
-                </div>
-                <div className="px-3.5 py-2.5 flex justify-between">
-                  <span className="text-[#7b7f8a]">Monthly TDS ({selectedEmp.taxRegime})</span>
-                  <span className="tabular-nums">
-                    −{formatINR(selectedProfileMeta.pay.tdsMonthly)}
-                  </span>
-                </div>
-                <div className="px-3.5 py-2.5 flex justify-between bg-[#fafbfc] font-medium">
-                  <span>Estimated Monthly Net</span>
-                  <span className="text-[#2b8bf2] tabular-nums">
-                    {formatINR(selectedProfileMeta.pay.netPay)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Leave Balances */}
-            <div className="border-t border-[#e6e7ea] pt-5">
-              <h3 className="text-[14.5px] font-medium text-[#14161c] m-0 mb-3">
-                Leave Balances (Days)
-              </h3>
-              <div className="grid grid-cols-4 border-t border-l border-[#e6e7ea] text-center">
-                {(
-                  [
-                    ['PL', selectedEmp.leaveBalance.PL],
-                    ['CL', selectedEmp.leaveBalance.CL],
-                    ['SL', selectedEmp.leaveBalance.SL],
-                    ['CO', selectedEmp.leaveBalance.CO],
-                  ] as const
-                ).map(([code, val]) => (
-                  <div key={code} className="p-3 border-r border-b border-[#e6e7ea]">
-                    <div className="text-[11.5px] text-[#7b7f8a]">{code}</div>
-                    <div className="text-[18px] font-medium text-[#14161c] tabular-nums">{val}</div>
+                <div>
+                  <div className="text-[12px] text-[#7b7f8a]">Reporting Manager</div>
+                  <div className="font-medium text-[#14161c]">
+                    {selectedProfileMeta.manager?.name ?? 'Board / Top Level'}
                   </div>
-                ))}
+                </div>
+                <div>
+                  <div className="text-[12px] text-[#7b7f8a]">Joined</div>
+                  <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.joinDate}</div>
+                </div>
+                {canSeeComp ? (
+                  <>
+                    <div>
+                      <div className="text-[12px] text-[#7b7f8a]">PAN (Statutory)</div>
+                      <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.pan}</div>
+                    </div>
+                    <div>
+                      <div className="text-[12px] text-[#7b7f8a]">EPF UAN</div>
+                      <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.uan}</div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <div className="text-[12px] text-[#7b7f8a]">Work Email</div>
+                      <div className="font-medium text-[#14161c] truncate">{selectedEmp.email}</div>
+                    </div>
+                    <div>
+                      <div className="text-[12px] text-[#7b7f8a]">Location</div>
+                      <div className="font-medium text-[#14161c]">{selectedEmp.location}</div>
+                    </div>
+                  </>
+                )}
               </div>
-            </div>
-          </>
-        )}
+
+              {canSeeComp ? (
+                <>
+                  {/* Compensation & Tax Regime */}
+                  <div className="border-t border-[#e6e7ea] pt-5">
+                    <div className="flex items-center justify-between mb-3">
+                      <h3 className="text-[14.5px] font-medium text-[#14161c] m-0">
+                        Monthly INR Breakdown
+                      </h3>
+                      {canToggleRegime && (
+                        <button
+                          type="button"
+                          onClick={() => store.toggleEmployeeTaxRegime(selectedEmp.id)}
+                          className="text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
+                        >
+                          Switch to {selectedEmp.taxRegime === 'NEW' ? 'Old' : 'New'} Regime
+                        </button>
+                      )}
+                    </div>
+                    <div className="border border-[#e6e7ea] divide-y divide-[#e6e7ea] text-[13.5px]">
+                      <div className="px-3.5 py-2.5 flex justify-between">
+                        <span className="text-[#7b7f8a]">Annual CTC</span>
+                        <span className="font-medium tabular-nums">
+                          {formatINR(selectedEmp.annualCtc)}
+                        </span>
+                      </div>
+                      <div className="px-3.5 py-2.5 flex justify-between">
+                        <span className="text-[#7b7f8a]">Monthly Gross</span>
+                        <span className="tabular-nums">
+                          {formatINR(selectedProfileMeta.pay.grossMonthly)}
+                        </span>
+                      </div>
+                      <div className="px-3.5 py-2.5 flex justify-between">
+                        <span className="text-[#7b7f8a]">
+                          EPF + PT ({selectedProfileMeta.ent?.ptState}) + ESIC
+                        </span>
+                        <span className="tabular-nums">
+                          −
+                          {formatINR(
+                            selectedProfileMeta.pay.epfEmployee +
+                              selectedProfileMeta.pay.professionalTax +
+                              selectedProfileMeta.pay.esicEmployee
+                          )}
+                        </span>
+                      </div>
+                      <div className="px-3.5 py-2.5 flex justify-between">
+                        <span className="text-[#7b7f8a]">Monthly TDS ({selectedEmp.taxRegime})</span>
+                        <span className="tabular-nums">
+                          −{formatINR(selectedProfileMeta.pay.tdsMonthly)}
+                        </span>
+                      </div>
+                      <div className="px-3.5 py-2.5 flex justify-between bg-[#fafbfc] font-medium">
+                        <span>Estimated Monthly Net</span>
+                        <span className="text-[#2b8bf2] tabular-nums">
+                          {formatINR(selectedProfileMeta.pay.netPay)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Leave Balances */}
+                  <div className="border-t border-[#e6e7ea] pt-5">
+                    <h3 className="text-[14.5px] font-medium text-[#14161c] m-0 mb-3">
+                      Leave Balances (Days)
+                    </h3>
+                    <div className="grid grid-cols-4 border-t border-l border-[#e6e7ea] text-center">
+                      {(
+                        [
+                          ['PL', selectedEmp.leaveBalance.PL],
+                          ['CL', selectedEmp.leaveBalance.CL],
+                          ['SL', selectedEmp.leaveBalance.SL],
+                          ['CO', selectedEmp.leaveBalance.CO],
+                        ] as const
+                      ).map(([code, val]) => (
+                        <div key={code} className="p-3 border-r border-b border-[#e6e7ea]">
+                          <div className="text-[11.5px] text-[#7b7f8a]">{code}</div>
+                          <div className="text-[18px] font-medium text-[#14161c] tabular-nums">
+                            {val}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="border-t border-[#e6e7ea] pt-5">
+                  <div className="p-4 border border-[#e6e7ea] bg-[#fafbfc] text-[13px] text-[#7b7f8a]">
+                    Compensation, statutory IDs (PAN/UAN), and leave balances are restricted to HR Admin, Payroll roles, or the employee&apos;s own profile.
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
       </SlideOverDrawer>
 
       {/* ================= ADD EMPLOYEE MODAL ================= */}

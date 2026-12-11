@@ -1,7 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Clock, FileEdit, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Calendar, Check, Clock, FileEdit, X } from 'lucide-react';
 import { AttendanceRecord } from '../../data/vetanosSeed';
-import { HrmsStore, todayDisplayIst } from '../../state/useHrmsStore';
+import {
+  HrmsStore,
+  formatIsoDateDisplay,
+  formatIsoDateLong,
+} from '../../state/useHrmsStore';
 import {
   EmptyState,
   KpiStrip,
@@ -23,33 +27,77 @@ function attendanceStatusMeta(status: AttendanceRecord['status']) {
 }
 
 export function AttendanceModule({ store }: AttendanceModuleProps) {
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PRESENT' | 'WFH' | 'LATE' | 'ABSENT'>('ALL');
+  const [selectedDate, setSelectedDate] = useState<string>(store.todayIso);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PRESENT' | 'WFH' | 'LATE' | 'ABSENT'>(
+    'ALL'
+  );
   const [regOpen, setRegOpen] = useState(false);
   const [regEmpId, setRegEmpId] = useState(
     store.persona.employeeId ?? store.employees[0]?.id ?? ''
   );
+  const [regDate, setRegDate] = useState<string>(store.todayIso);
   const [reqIn, setReqIn] = useState('09:30');
   const [reqOut, setReqOut] = useState('18:30');
   const [reqReason, setReqReason] = useState('');
   const [regErr, setRegErr] = useState('');
 
-  const todayLabel = useMemo(() => todayDisplayIst(), []);
+  // Keep selected employee valid if tenant/persona changes
+  useEffect(() => {
+    setRegEmpId(store.persona.employeeId ?? store.employees[0]?.id ?? '');
+  }, [store.persona.id, store.persona.employeeId, store.tenantId, store.employees]);
 
   const selfEmp = store.allTenantEmployees.find((e) => e.id === store.persona.employeeId);
-  const selfAtt = store.attendance.find((a) => a.employeeId === store.persona.employeeId);
+  // Strictly today's IST attendance record for self clock-in/clock-out
+  const selfAtt = store.selfTodayAttendance;
   const isClockedIn = Boolean(selfAtt?.checkIn && !selfAtt?.checkOut);
 
-  const present = store.attendance.filter((a) => a.status === 'PRESENT').length;
-  const wfh = store.attendance.filter((a) => a.status === 'WFH').length;
-  const late = store.attendance.filter((a) => a.status === 'LATE').length;
-  const absent = store.attendance.filter((a) => a.status === 'ABSENT').length;
+  // Distinct available dates sorted descending (always includes today)
+  const availableDates = useMemo(() => {
+    const set = new Set<string>([store.todayIso]);
+    for (const rec of store.visibleAttendance) {
+      if (rec.date) set.add(rec.date);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [store.todayIso, store.visibleAttendance]);
 
-  const filtered = store.attendance.filter((a) =>
-    statusFilter === 'ALL' ? true : a.status === statusFilter
+  // Date-scoped attendance logs
+  const dateScopedLogs = useMemo(
+    () =>
+      selectedDate === 'ALL'
+        ? [...store.visibleAttendance].sort((a, b) => b.date.localeCompare(a.date))
+        : store.visibleAttendance.filter((a) => a.date === selectedDate),
+    [selectedDate, store.visibleAttendance]
   );
+
+  // Date-aware KPI counts computed from the active date scope
+  const present = dateScopedLogs.filter((a) => a.status === 'PRESENT').length;
+  const wfh = dateScopedLogs.filter((a) => a.status === 'WFH').length;
+  const late = dateScopedLogs.filter((a) => a.status === 'LATE').length;
+  const absent = dateScopedLogs.filter((a) => a.status === 'ABSENT').length;
+
+  const filtered = useMemo(
+    () =>
+      dateScopedLogs.filter((a) =>
+        statusFilter === 'ALL' ? true : a.status === statusFilter
+      ),
+    [dateScopedLogs, statusFilter]
+  );
+
+  const headerDateLabel =
+    selectedDate === 'ALL'
+      ? `All Recorded Dates (${availableDates.length} days · IST)`
+      : `${formatIsoDateLong(selectedDate)} (IST)${selectedDate === store.todayIso ? ' · Today' : ' · Historical'}`;
 
   const handleRegSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!regDate || !/^\d{4}-\d{2}-\d{2}$/.test(regDate)) {
+      setRegErr('Please choose a valid attendance date.');
+      return;
+    }
+    if (!reqIn || !reqOut) {
+      setRegErr('Please enter both check-in and check-out times.');
+      return;
+    }
     if (!reqReason.trim()) {
       setRegErr('Please provide a brief reason for the check-in correction.');
       return;
@@ -62,6 +110,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
     setRegErr('');
     store.submitRegularization({
       employeeId: targetEmpId,
+      date: regDate,
       requestedCheckIn: reqIn,
       requestedCheckOut: reqOut,
       reason: reqReason,
@@ -73,14 +122,19 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={`Time & Shifts · ${todayLabel} (IST)`}
-        title="Attendance & Regularization"
+        eyebrow={`Time & Shifts · ${headerDateLabel}`}
+        title={
+          store.isEmployeeSelfService
+            ? 'My Attendance & Regularization'
+            : 'Attendance & Regularization'
+        }
         actions={
           <>
             <button
               type="button"
               onClick={() => {
                 setRegEmpId(store.persona.employeeId ?? store.employees[0]?.id ?? '');
+                setRegDate(selectedDate === 'ALL' ? store.todayIso : selectedDate);
                 setRegErr('');
                 setRegOpen(true);
               }}
@@ -107,7 +161,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
         }
       />
 
-      {/* Summary Strip */}
+      {/* Date-Aware Summary Strip */}
       <KpiStrip
         compact
         items={[
@@ -118,31 +172,70 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
         ]}
       />
 
-      {/* Segmented Status Filter */}
+      {/* Toolbar: Date Selector + Segmented Status Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <SegmentedControl
-          ariaLabel="Filter attendance logs by status"
-          value={statusFilter}
-          onChange={setStatusFilter}
-          options={[
-            { value: 'ALL', label: 'All Logs' },
-            { value: 'PRESENT', label: 'Present' },
-            { value: 'WFH', label: 'WFH' },
-            { value: 'LATE', label: 'Late' },
-            { value: 'ABSENT', label: 'Absent' },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center border border-[#e6e7ea] h-[42px] px-2.5 bg-white gap-2">
+            <Calendar className="w-3.5 h-3.5 text-[#2b8bf2] shrink-0" />
+            <select
+              aria-label="Filter attendance by date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="text-[13px] font-medium text-[#14161c] bg-transparent pr-1 focus:outline-none cursor-pointer tabular-nums"
+            >
+              {availableDates.map((d) => (
+                <option key={d} value={d}>
+                  {formatIsoDateDisplay(d)}
+                  {d === store.todayIso ? ' (Today IST)' : ' (Historical)'}
+                </option>
+              ))}
+              <option value="ALL">All Recorded Dates ({availableDates.length})</option>
+            </select>
+          </div>
+
+          {selectedDate !== store.todayIso && (
+            <button
+              type="button"
+              onClick={() => setSelectedDate(store.todayIso)}
+              className="h-[42px] px-3 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] text-[13px] font-medium text-[#14161c] cursor-pointer transition-colors"
+            >
+              Jump to Today
+            </button>
+          )}
+
+          <SegmentedControl
+            ariaLabel="Filter attendance logs by status"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { value: 'ALL', label: 'All Logs' },
+              { value: 'PRESENT', label: 'Present' },
+              { value: 'WFH', label: 'WFH' },
+              { value: 'LATE', label: 'Late' },
+              { value: 'ABSENT', label: 'Absent' },
+            ]}
+          />
+        </div>
+
         <div className="text-[13px] text-[#7b7f8a] tabular-nums">
-          Showing {filtered.length} of {store.attendance.length} logs
+          Showing {filtered.length} of {dateScopedLogs.length} log
+          {dateScopedLogs.length === 1 ? '' : 's'}
         </div>
       </div>
 
       {/* Attendance Records */}
       {filtered.length === 0 ? (
         <EmptyState
-          message="No attendance records match this status filter."
-          actionLabel="Show All Logs"
-          onAction={() => setStatusFilter('ALL')}
+          message={
+            selectedDate === store.todayIso
+              ? 'No attendance records match this status filter for today.'
+              : 'No attendance records found for the selected date and status.'
+          }
+          actionLabel={statusFilter !== 'ALL' ? 'Show All Statuses' : 'Jump to Today'}
+          onAction={() => {
+            if (statusFilter !== 'ALL') setStatusFilter('ALL');
+            else setSelectedDate(store.todayIso);
+          }}
         />
       ) : (
         <>
@@ -151,6 +244,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
             {filtered.map((att) => {
               const emp = store.allTenantEmployees.find((e) => e.id === att.employeeId);
               const st = attendanceStatusMeta(att.status);
+              const canDecide = store.canApproveForEmployee(att.employeeId);
               return (
                 <div key={att.id} className="p-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
@@ -159,7 +253,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                         {emp?.name ?? 'Employee'}
                       </div>
                       <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-                        {emp?.code} · {att.shift}
+                        {formatIsoDateDisplay(att.date)} · {emp?.code} · {att.shift}
                       </div>
                     </div>
                     <StatusLabel tone={st.tone}>{st.label}</StatusLabel>
@@ -187,10 +281,11 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                   {att.regularization && (
                     <div className="pt-2 border-t border-[#e6e7ea] flex items-center justify-between gap-2">
                       <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-                        Reg: {att.regularization.requestedCheckIn}–{att.regularization.requestedCheckOut}
+                        Reg: {att.regularization.requestedCheckIn}–
+                        {att.regularization.requestedCheckOut}
                       </div>
                       {att.regularization.status === 'PENDING' ? (
-                        store.canApproveLeave ? (
+                        canDecide ? (
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
@@ -214,7 +309,9 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                           <StatusLabel tone="warn">Pending</StatusLabel>
                         )
                       ) : (
-                        <StatusLabel tone={att.regularization.status === 'APPROVED' ? 'ok' : 'danger'}>
+                        <StatusLabel
+                          tone={att.regularization.status === 'APPROVED' ? 'ok' : 'danger'}
+                        >
                           {att.regularization.status === 'APPROVED' ? 'Approved' : 'Rejected'}
                         </StatusLabel>
                       )}
@@ -227,10 +324,11 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
 
           {/* Desktop Attendance Table */}
           <div className="hidden md:block border border-[#e6e7ea] overflow-x-auto">
-            <table className="w-full border-collapse text-left min-w-[780px]">
+            <table className="w-full border-collapse text-left min-w-[820px]">
               <thead>
                 <tr className="border-b border-[#e6e7ea] bg-[#fafbfc] text-[12px] font-medium text-[#7b7f8a]">
                   <th className="py-3 px-4">Employee</th>
+                  <th className="py-3 px-4">Date (IST)</th>
                   <th className="py-3 px-4">Assigned Shift</th>
                   <th className="py-3 px-4">Check In</th>
                   <th className="py-3 px-4">Check Out</th>
@@ -243,6 +341,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                 {filtered.map((att) => {
                   const emp = store.allTenantEmployees.find((e) => e.id === att.employeeId);
                   const st = attendanceStatusMeta(att.status);
+                  const canDecide = store.canApproveForEmployee(att.employeeId);
                   return (
                     <tr key={att.id} className="hover:bg-[#fafbfc]">
                       <td className="py-3 px-4">
@@ -251,11 +350,14 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                           {emp?.code} · {emp?.department}
                         </div>
                       </td>
+                      <td className="py-3 px-4 text-[13px] text-[#14161c] tabular-nums whitespace-nowrap">
+                        {formatIsoDateDisplay(att.date)}
+                      </td>
                       <td className="py-3 px-4 text-[13px] text-[#7b7f8a]">{att.shift}</td>
-                      <td className="py-3 px-4 tabular-nums font-medium text-[#14161c]">
+                      <td className="py-3 px-4 tabular-nums font-medium text-[#14161c] whitespace-nowrap">
                         {att.checkIn ? `${att.checkIn} IST` : '—'}
                       </td>
-                      <td className="py-3 px-4 tabular-nums text-[#7b7f8a]">
+                      <td className="py-3 px-4 tabular-nums text-[#7b7f8a] whitespace-nowrap">
                         {att.checkOut ? `${att.checkOut} IST` : att.checkIn ? 'Active' : '—'}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums text-[#14161c]">
@@ -269,10 +371,11 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                           <span className="text-[12.5px] text-[#7b7f8a]">—</span>
                         ) : att.regularization.status === 'PENDING' ? (
                           <div className="flex items-center gap-2">
-                            <span className="text-[12px] text-[#d97706] tabular-nums">
-                              {att.regularization.requestedCheckIn}–{att.regularization.requestedCheckOut}
+                            <span className="text-[12px] text-[#d97706] tabular-nums whitespace-nowrap">
+                              {att.regularization.requestedCheckIn}–
+                              {att.regularization.requestedCheckOut}
                             </span>
-                            {store.canApproveLeave && (
+                            {canDecide && (
                               <>
                                 <button
                                   type="button"
@@ -315,7 +418,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
         open={regOpen}
         onClose={() => setRegOpen(false)}
         title="Request Regularization"
-        subtitle="Submit missed punch or shift timing correction for manager approval."
+        subtitle="Submit missed punch or shift timing correction for a specific IST date."
         maxWidthClass="max-w-[440px]"
       >
         <form onSubmit={handleRegSubmit} className="space-y-3.5" noValidate>
@@ -341,6 +444,19 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                 ))}
               </select>
             )}
+          </div>
+          <div>
+            <label htmlFor="reg-date" className="block text-[12.5px] font-medium mb-1">
+              Attendance Date (IST)
+            </label>
+            <input
+              id="reg-date"
+              type="date"
+              max={store.todayIso}
+              value={regDate}
+              onChange={(e) => setRegDate(e.target.value)}
+              className="w-full h-[40px] px-3 border border-[#e6e7ea] text-[14px] tabular-nums focus:border-[#2b8bf2] focus:outline-none"
+            />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>

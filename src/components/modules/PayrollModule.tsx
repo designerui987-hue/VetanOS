@@ -17,7 +17,7 @@ import {
   formatINR,
   formatINRCompact,
 } from '../../data/vetanosSeed';
-import { HrmsStore } from '../../state/useHrmsStore';
+import { HrmsStore, currentFiscalYearLabelIst } from '../../state/useHrmsStore';
 import { KpiStrip, ModalDialog, PageHeader } from '../ui';
 
 interface PayrollModuleProps {
@@ -28,16 +28,30 @@ const STAGE_ORDER: PayrollStage[] = ['DRAFT', 'CALCULATED', 'REVIEWED', 'LOCKED'
 
 export function PayrollModule({ store }: PayrollModuleProps) {
   const [payslipEmpId, setPayslipEmpId] = useState<string | null>(null);
+  const fiscalYearLabel = useMemo(() => currentFiscalYearLabelIst(), []);
+
+  // Scope payroll register strictly to self for Employee role; tenant+entity scope for payroll/admin roles
+  const scopedEmployees = useMemo(() => {
+    if (store.isEmployeeSelfService && store.persona.employeeId) {
+      return store.allTenantEmployees.filter((e) => e.id === store.persona.employeeId);
+    }
+    return store.employees;
+  }, [
+    store.allTenantEmployees,
+    store.employees,
+    store.isEmployeeSelfService,
+    store.persona.employeeId,
+  ]);
 
   const rows = useMemo(
     () =>
-      store.employees.map((emp) => {
+      scopedEmployees.map((emp) => {
         const entity = LEGAL_ENTITIES.find((e) => e.id === emp.entityId);
         const lop = store.payrollRun.lopDaysByEmployee[emp.id] ?? 0;
         const breakdown = calculateIndianPayroll(emp, entity, lop);
         return { emp, entity, breakdown };
       }),
-    [store.employees, store.payrollRun.lopDaysByEmployee]
+    [scopedEmployees, store.payrollRun.lopDaysByEmployee]
   );
 
   const totals = useMemo(
@@ -58,9 +72,18 @@ export function PayrollModule({ store }: PayrollModuleProps) {
 
   const curStageIdx = STAGE_ORDER.indexOf(store.payrollRun.stage);
   const isLocked = curStageIdx >= STAGE_ORDER.indexOf('LOCKED');
+  const canEditPayrollInputs = store.canMakePayroll && !isLocked;
+  const canExportBankCsv = store.canMakePayroll || store.canReviewPayroll;
 
   // Identify matching persona in active tenant if current role lacks permission for next step
   const roleGuidance = useMemo(() => {
+    if (store.isEmployeeSelfService) {
+      return {
+        message:
+          'Self-Service View: Showing your individual monthly payslip estimate. Company-wide payroll administration is restricted to Payroll Admin and Payroll Reviewer roles.',
+        switchTarget: undefined,
+      };
+    }
     const stage = store.payrollRun.stage;
     if (stage === 'DRAFT' && !store.canMakePayroll) {
       const target =
@@ -89,10 +112,28 @@ export function PayrollModule({ store }: PayrollModuleProps) {
         switchTarget: target,
       };
     }
+    if ((stage === 'LOCKED' || stage === 'EXPORTED') && !canExportBankCsv) {
+      const target =
+        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
+        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_REVIEWER');
+      return {
+        message: `Stage 04 (Bank Advice CSV Export) is restricted to Payroll Admin, Payroll Reviewer, or Super Admin roles.`,
+        switchTarget: target,
+      };
+    }
     return null;
-  }, [store.canMakePayroll, store.canReviewPayroll, store.payrollRun.stage, store.persona.roleLabel, store.tenantId]);
+  }, [
+    canExportBankCsv,
+    store.canMakePayroll,
+    store.canReviewPayroll,
+    store.isEmployeeSelfService,
+    store.payrollRun.stage,
+    store.persona.roleLabel,
+    store.tenantId,
+  ]);
 
   const handleExportCsv = () => {
+    if (!canExportBankCsv) return;
     const header = [
       'EmployeeCode',
       'EmployeeName',
@@ -145,75 +186,78 @@ export function PayrollModule({ store }: PayrollModuleProps) {
     <div className="space-y-6">
       <div className="no-print space-y-6">
         <PageHeader
-          eyebrow={`India Statutory Engine · ${store.payrollRun.monthLabel} · FY 2026–27`}
-          title="India Payroll Pipeline"
+          eyebrow={`India Statutory Engine · ${store.payrollRun.monthLabel} · ${fiscalYearLabel}`}
+          title={store.isEmployeeSelfService ? 'My Payslip & Tax Summary' : 'India Payroll Pipeline'}
           actions={
-            <>
-              {curStageIdx > 0 && store.canMakePayroll && (
-                <button
-                  type="button"
-                  onClick={() => store.advancePayrollStage('DRAFT')}
-                  className="h-[42px] px-4 border border-[#e6e7ea] hover:border-[#14161c] text-[13.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reopen Draft</span>
-                </button>
-              )}
+            !store.isEmployeeSelfService ? (
+              <>
+                {curStageIdx > 0 && store.canMakePayroll && (
+                  <button
+                    type="button"
+                    onClick={() => store.advancePayrollStage('DRAFT')}
+                    className="h-[42px] px-4 border border-[#e6e7ea] hover:border-[#14161c] text-[13.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reopen Draft</span>
+                  </button>
+                )}
 
-              {store.payrollRun.stage === 'DRAFT' && (
-                <button
-                  type="button"
-                  disabled={!store.canMakePayroll}
-                  onClick={() => store.advancePayrollStage('CALCULATED')}
-                  className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <span>01. Calculate Cycle</span>
-                </button>
-              )}
+                {store.payrollRun.stage === 'DRAFT' && (
+                  <button
+                    type="button"
+                    disabled={!store.canMakePayroll}
+                    onClick={() => store.advancePayrollStage('CALCULATED')}
+                    className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <span>01. Calculate Cycle</span>
+                  </button>
+                )}
 
-              {store.payrollRun.stage === 'CALCULATED' && (
-                <button
-                  type="button"
-                  disabled={!store.canReviewPayroll}
-                  onClick={() => store.advancePayrollStage('REVIEWED')}
-                  className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>
-                    {store.canReviewPayroll
-                      ? '02. Approve Checker Review'
-                      : 'Awaiting Payroll Reviewer'}
-                  </span>
-                </button>
-              )}
+                {store.payrollRun.stage === 'CALCULATED' && (
+                  <button
+                    type="button"
+                    disabled={!store.canReviewPayroll}
+                    onClick={() => store.advancePayrollStage('REVIEWED')}
+                    className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>
+                      {store.canReviewPayroll
+                        ? '02. Approve Checker Review'
+                        : 'Awaiting Payroll Reviewer'}
+                    </span>
+                  </button>
+                )}
 
-              {store.payrollRun.stage === 'REVIEWED' && (
-                <button
-                  type="button"
-                  disabled={!store.canMakePayroll}
-                  onClick={() => store.advancePayrollStage('LOCKED')}
-                  className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <Lock className="w-4 h-4" />
-                  <span>03. Lock Payroll Cycle</span>
-                </button>
-              )}
+                {store.payrollRun.stage === 'REVIEWED' && (
+                  <button
+                    type="button"
+                    disabled={!store.canMakePayroll}
+                    onClick={() => store.advancePayrollStage('LOCKED')}
+                    className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>03. Lock Payroll Cycle</span>
+                  </button>
+                )}
 
-              {(store.payrollRun.stage === 'LOCKED' || store.payrollRun.stage === 'EXPORTED') && (
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>04. Export Bank Advice CSV</span>
-                </button>
-              )}
-            </>
+                {(store.payrollRun.stage === 'LOCKED' || store.payrollRun.stage === 'EXPORTED') && (
+                  <button
+                    type="button"
+                    disabled={!canExportBankCsv}
+                    onClick={handleExportCsv}
+                    className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>04. Export Bank Advice CSV</span>
+                  </button>
+                )}
+              </>
+            ) : undefined
           }
         />
 
-        {/* Inline Maker-Checker Role Guidance Banner */}
+        {/* Inline Maker-Checker / Self-Service Guidance Banner */}
         {roleGuidance && (
           <div className="px-4 py-3 border border-[#cce2fc] bg-[#f2f7fe] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 text-[13px] text-[#14161c]">
@@ -233,74 +277,76 @@ export function PayrollModule({ store }: PayrollModuleProps) {
         )}
 
         {/* 4-Stage Guided Stepper */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-t border-l border-[#e6e7ea]">
-          {[
-            {
-              idx: 1,
-              num: '01',
-              title: 'Calculate',
-              meta: store.payrollRun.calculatedBy
-                ? `By ${store.payrollRun.calculatedBy}`
-                : 'Compute Gross, EPF, PT & TDS',
-            },
-            {
-              idx: 2,
-              num: '02',
-              title: 'Checker Review',
-              meta: store.payrollRun.reviewedBy
-                ? `Verified by ${store.payrollRun.reviewedBy}`
-                : 'Maker-checker variance audit',
-            },
-            {
-              idx: 3,
-              num: '03',
-              title: 'Lock Cycle',
-              meta: store.payrollRun.lockedBy
-                ? `Locked by ${store.payrollRun.lockedBy}`
-                : 'Freeze payslips & LOP edits',
-            },
-            {
-              idx: 4,
-              num: '04',
-              title: 'Bank Export',
-              meta: store.payrollRun.exportedAt
-                ? `Exported ${store.payrollRun.exportedAt}`
-                : 'NEFT / IMPS CSV disbursement',
-            },
-          ].map((step) => {
-            const completed = curStageIdx >= step.idx;
-            const isCurrent = curStageIdx === step.idx || (curStageIdx === 0 && step.idx === 1);
-            return (
-              <div
-                key={step.num}
-                className={`p-4 border-r border-b border-[#e6e7ea] relative ${
-                  isCurrent ? 'bg-[#f2f7fe]' : 'bg-white'
-                }`}
-              >
-                {isCurrent && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0 left-0 right-0 h-[2px] bg-[#2b8bf2]"
-                  />
-                )}
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11.5px] font-medium text-[#7b7f8a] tabular-nums">
-                    Stage {step.num}
-                  </span>
-                  {completed ? (
-                    <span className="text-[11.5px] font-medium text-[#16a34a] inline-flex items-center gap-1">
-                      <Check className="w-3.5 h-3.5" /> Done
-                    </span>
-                  ) : (
-                    <span className="text-[11.5px] text-[#7b7f8a]">Pending</span>
+        {!store.isEmployeeSelfService && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-t border-l border-[#e6e7ea]">
+            {[
+              {
+                idx: 1,
+                num: '01',
+                title: 'Calculate',
+                meta: store.payrollRun.calculatedBy
+                  ? `By ${store.payrollRun.calculatedBy}`
+                  : 'Compute Gross, EPF, PT & TDS',
+              },
+              {
+                idx: 2,
+                num: '02',
+                title: 'Checker Review',
+                meta: store.payrollRun.reviewedBy
+                  ? `Verified by ${store.payrollRun.reviewedBy}`
+                  : 'Maker-checker variance audit',
+              },
+              {
+                idx: 3,
+                num: '03',
+                title: 'Lock Cycle',
+                meta: store.payrollRun.lockedBy
+                  ? `Locked by ${store.payrollRun.lockedBy}`
+                  : 'Freeze payslips & LOP edits',
+              },
+              {
+                idx: 4,
+                num: '04',
+                title: 'Bank Export',
+                meta: store.payrollRun.exportedAt
+                  ? `Exported ${store.payrollRun.exportedAt}`
+                  : 'NEFT / IMPS CSV disbursement',
+              },
+            ].map((step) => {
+              const completed = curStageIdx >= step.idx;
+              const isCurrent = curStageIdx === step.idx || (curStageIdx === 0 && step.idx === 1);
+              return (
+                <div
+                  key={step.num}
+                  className={`p-4 border-r border-b border-[#e6e7ea] relative ${
+                    isCurrent ? 'bg-[#f2f7fe]' : 'bg-white'
+                  }`}
+                >
+                  {isCurrent && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0 left-0 right-0 h-[2px] bg-[#2b8bf2]"
+                    />
                   )}
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[11.5px] font-medium text-[#7b7f8a] tabular-nums">
+                      Stage {step.num}
+                    </span>
+                    {completed ? (
+                      <span className="text-[11.5px] font-medium text-[#16a34a] inline-flex items-center gap-1">
+                        <Check className="w-3.5 h-3.5" /> Done
+                      </span>
+                    ) : (
+                      <span className="text-[11.5px] text-[#7b7f8a]">Pending</span>
+                    )}
+                  </div>
+                  <div className="text-[15px] font-medium text-[#14161c]">{step.title}</div>
+                  <div className="text-[12px] text-[#7b7f8a] mt-0.5 truncate">{step.meta}</div>
                 </div>
-                <div className="text-[15px] font-medium text-[#14161c]">{step.title}</div>
-                <div className="text-[12px] text-[#7b7f8a] mt-0.5 truncate">{step.meta}</div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Statutory Totals Strip */}
         <KpiStrip
@@ -309,15 +355,17 @@ export function PayrollModule({ store }: PayrollModuleProps) {
           items={[
             {
               id: 'gross',
-              label: 'Total Monthly Gross',
+              label: store.isEmployeeSelfService ? 'Monthly Gross' : 'Total Monthly Gross',
               value: formatINR(totals.gross),
-              sub: `${rows.length} employees`,
+              sub: store.isEmployeeSelfService
+                ? store.payrollRun.monthLabel
+                : `${rows.length} employees`,
             },
             {
               id: 'epf',
-              label: 'Total EPF (EE + ER)',
+              label: 'EPF (EE + ER)',
               value: formatINR(totals.epf),
-              sub: '12% statutory ceiling',
+              sub: '12% demo ceiling',
             },
             {
               id: 'pt-esic',
@@ -327,14 +375,16 @@ export function PayrollModule({ store }: PayrollModuleProps) {
             },
             {
               id: 'tds',
-              label: 'Monthly TDS Deducted',
+              label: 'Monthly TDS Estimate',
               value: formatINR(totals.tds),
               sub: 'Incl. 4% Health & Ed Cess',
             },
             {
               id: 'net',
-              label: 'Net Bank Payout',
-              value: formatINRCompact(totals.net),
+              label: store.isEmployeeSelfService ? 'Estimated Net Pay' : 'Net Bank Payout',
+              value: store.isEmployeeSelfService
+                ? formatINR(totals.net)
+                : formatINRCompact(totals.net),
               valueTone: 'accent',
               sub: formatINR(totals.net),
             },
@@ -343,65 +393,73 @@ export function PayrollModule({ store }: PayrollModuleProps) {
 
         {/* Mobile Stacked Statutory Payroll Cards */}
         <div className="md:hidden border border-[#e6e7ea] divide-y divide-[#e6e7ea]">
-          {rows.map(({ emp, entity, breakdown }) => (
-            <div key={emp.id} className="p-4 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[14.5px] font-medium text-[#14161c] truncate">{emp.name}</div>
-                  <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-                    {emp.code} · {entity?.code} ({entity?.ptState})
+          {rows.map(({ emp, entity, breakdown }) => {
+            const canToggleRegime =
+              !isLocked && (store.canMakePayroll || emp.id === store.persona.employeeId);
+            return (
+              <div key={emp.id} className="p-4 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[14.5px] font-medium text-[#14161c] truncate">
+                      {emp.name}
+                    </div>
+                    <div className="text-[12px] text-[#7b7f8a] tabular-nums">
+                      {emp.code} · {entity?.code} ({entity?.ptState})
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPayslipEmpId(emp.id)}
+                    className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer shrink-0"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Payslip</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#e6e7ea]">
+                  <button
+                    type="button"
+                    disabled={!canToggleRegime}
+                    onClick={() => store.toggleEmployeeTaxRegime(emp.id)}
+                    className="px-2.5 py-1 border border-[#e6e7ea] hover:border-[#2b8bf2] disabled:opacity-50 disabled:cursor-not-allowed text-[12px] font-medium text-[#14161c] cursor-pointer whitespace-nowrap"
+                  >
+                    {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
+                  </button>
+                  <div className="flex items-center gap-2 text-[12px] text-[#7b7f8a]">
+                    <label htmlFor={`mob-lop-${emp.id}`}>LOP Days</label>
+                    <input
+                      id={`mob-lop-${emp.id}`}
+                      type="number"
+                      disabled={!canEditPayrollInputs}
+                      min={0}
+                      max={15}
+                      value={breakdown.lopDays}
+                      onChange={(e) => store.setEmployeeLop(emp.id, Number(e.target.value) || 0)}
+                      className="w-14 h-[30px] px-2 border border-[#e6e7ea] text-center tabular-nums text-[13px] text-[#14161c] disabled:bg-[#f5f6f8]"
+                    />
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPayslipEmpId(emp.id)}
-                  className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer shrink-0"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Payslip</span>
-                </button>
-              </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#e6e7ea]">
-                <button
-                  type="button"
-                  disabled={isLocked}
-                  onClick={() => store.toggleEmployeeTaxRegime(emp.id)}
-                  className="px-2.5 py-1 border border-[#e6e7ea] hover:border-[#2b8bf2] disabled:opacity-50 text-[12px] font-medium text-[#14161c] cursor-pointer whitespace-nowrap"
-                >
-                  {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
-                </button>
-                <div className="flex items-center gap-2 text-[12px] text-[#7b7f8a]">
-                  <label htmlFor={`mob-lop-${emp.id}`}>LOP Days</label>
-                  <input
-                    id={`mob-lop-${emp.id}`}
-                    type="number"
-                    disabled={isLocked}
-                    min={0}
-                    max={15}
-                    value={breakdown.lopDays}
-                    onChange={(e) => store.setEmployeeLop(emp.id, Number(e.target.value) || 0)}
-                    className="w-14 h-[30px] px-2 border border-[#e6e7ea] text-center tabular-nums text-[13px] text-[#14161c] disabled:bg-[#f5f6f8]"
-                  />
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#e6e7ea] text-[12px] tabular-nums">
+                  <div>
+                    <div className="text-[#7b7f8a]">Gross</div>
+                    <div className="text-[#14161c] font-medium">
+                      {formatINR(breakdown.grossMonthly)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#7b7f8a]">Deductions</div>
+                    <div className="text-[#7b7f8a]">−{formatINR(breakdown.totalDeductions)}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[#7b7f8a]">Net Pay</div>
+                    <div className="text-[#2b8bf2] font-semibold">{formatINR(breakdown.netPay)}</div>
+                  </div>
                 </div>
               </div>
-
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#e6e7ea] text-[12px] tabular-nums">
-                <div>
-                  <div className="text-[#7b7f8a]">Gross</div>
-                  <div className="text-[#14161c] font-medium">{formatINR(breakdown.grossMonthly)}</div>
-                </div>
-                <div>
-                  <div className="text-[#7b7f8a]">Deductions</div>
-                  <div className="text-[#7b7f8a]">−{formatINR(breakdown.totalDeductions)}</div>
-                </div>
-                <div className="text-right">
-                  <div className="text-[#7b7f8a]">Net Pay</div>
-                  <div className="text-[#2b8bf2] font-semibold">{formatINR(breakdown.netPay)}</div>
-                </div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Desktop Employee Statutory Register */}
@@ -421,67 +479,80 @@ export function PayrollModule({ store }: PayrollModuleProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#e6e7ea] text-[13.5px]">
-              {rows.map(({ emp, entity, breakdown }) => (
-                <tr key={emp.id} className="hover:bg-[#fafbfc]">
-                  <td className="py-3 px-4">
-                    <div className="font-medium text-[#14161c]">{emp.name}</div>
-                    <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-                      {emp.code} · {entity?.code} ({entity?.ptState})
-                    </div>
-                  </td>
-                  <td className="py-3 px-3">
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onClick={() => store.toggleEmployeeTaxRegime(emp.id)}
-                      className="px-2.5 py-1 border border-[#e6e7ea] hover:border-[#2b8bf2] disabled:opacity-50 text-[12px] font-medium text-[#14161c] cursor-pointer transition-colors whitespace-nowrap"
-                      title="Click to toggle New vs Old Tax Regime"
-                    >
-                      {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
-                    </button>
-                  </td>
-                  <td className="py-3 px-3 text-center">
-                    <input
-                      type="number"
-                      aria-label={`LOP days for ${emp.name}`}
-                      disabled={isLocked}
-                      min={0}
-                      max={15}
-                      value={breakdown.lopDays}
-                      onChange={(e) => store.setEmployeeLop(emp.id, Number(e.target.value) || 0)}
-                      className="w-14 h-[30px] px-2 border border-[#e6e7ea] text-center tabular-nums text-[13px] disabled:bg-[#f5f6f8]"
-                    />
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums text-[#14161c]">
-                    {formatINR(breakdown.grossMonthly)}
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums text-[#7b7f8a]">
-                    {formatINR(breakdown.epfEmployee + breakdown.esicEmployee)}
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums text-[#7b7f8a]">
-                    {formatINR(breakdown.professionalTax)}
-                  </td>
-                  <td className="py-3 px-3 text-right tabular-nums text-[#7b7f8a]">
-                    {formatINR(breakdown.tdsMonthly)}
-                  </td>
-                  <td className="py-3 px-4 text-right tabular-nums font-semibold text-[#14161c]">
-                    {formatINR(breakdown.netPay)}
-                  </td>
-                  <td className="py-3 px-4 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setPayslipEmpId(emp.id)}
-                      className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer whitespace-nowrap"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>View</span>
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {rows.map(({ emp, entity, breakdown }) => {
+                const canToggleRegime =
+                  !isLocked && (store.canMakePayroll || emp.id === store.persona.employeeId);
+                return (
+                  <tr key={emp.id} className="hover:bg-[#fafbfc]">
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-[#14161c]">{emp.name}</div>
+                      <div className="text-[12px] text-[#7b7f8a] tabular-nums">
+                        {emp.code} · {entity?.code} ({entity?.ptState})
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <button
+                        type="button"
+                        disabled={!canToggleRegime}
+                        onClick={() => store.toggleEmployeeTaxRegime(emp.id)}
+                        className="px-2.5 py-1 border border-[#e6e7ea] hover:border-[#2b8bf2] disabled:opacity-50 disabled:cursor-not-allowed text-[12px] font-medium text-[#14161c] cursor-pointer transition-colors whitespace-nowrap"
+                        title={
+                          canToggleRegime
+                            ? 'Click to toggle New vs Old Tax Regime'
+                            : 'Tax regime edits require Payroll Admin permission while cycle is unlocked'
+                        }
+                      >
+                        {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
+                      </button>
+                    </td>
+                    <td className="py-3 px-3 text-center">
+                      <input
+                        type="number"
+                        aria-label={`LOP days for ${emp.name}`}
+                        disabled={!canEditPayrollInputs}
+                        min={0}
+                        max={15}
+                        value={breakdown.lopDays}
+                        onChange={(e) => store.setEmployeeLop(emp.id, Number(e.target.value) || 0)}
+                        className="w-14 h-[30px] px-2 border border-[#e6e7ea] text-center tabular-nums text-[13px] disabled:bg-[#f5f6f8] disabled:cursor-not-allowed"
+                      />
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums text-[#14161c]">
+                      {formatINR(breakdown.grossMonthly)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums text-[#7b7f8a]">
+                      {formatINR(breakdown.epfEmployee + breakdown.esicEmployee)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums text-[#7b7f8a]">
+                      {formatINR(breakdown.professionalTax)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums text-[#7b7f8a]">
+                      {formatINR(breakdown.tdsMonthly)}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums font-semibold text-[#14161c]">
+                      {formatINR(breakdown.netPay)}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setPayslipEmpId(emp.id)}
+                        className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer whitespace-nowrap"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>View</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+
+        {/* Calm Payroll Demo Disclaimer */}
+        <p className="text-[12px] text-[#7b7f8a] m-0">
+          Demo calculation preview only: EPF, ESIC, Professional Tax, and TDS figures are illustrative estimates and do not constitute a legally verified statutory payroll engine.
+        </p>
       </div>
 
       {/* ================= ITEMIZED INDIAN PAYSLIP MODAL (PRINT ISOLATED) ================= */}
@@ -627,6 +698,10 @@ export function PayrollModule({ store }: PayrollModuleProps) {
               <div className="font-serif-editorial text-[34px] leading-none text-[#2b8bf2] tabular-nums">
                 {formatINR(selectedPayslip.breakdown.netPay)}
               </div>
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-[#e6e7ea] text-[11.5px] text-[#7b7f8a]">
+              Illustrative demo payslip generated by VetanOS preview — not a legally verified statutory filing document.
             </div>
           </div>
         )}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, Building2, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Building2, Info, ShieldCheck } from 'lucide-react';
 import { HALDEN_ASSETS, PERSONAS } from '../data/vetanosSeed';
+import { currentFiscalYearLabelIst, currentMonthLabelIst } from '../utils/istDate';
 
 interface LoginViewProps {
   onBackToLanding: () => void;
@@ -11,6 +12,8 @@ export function LoginView({ onBackToLanding, onSignIn }: LoginViewProps) {
   const [email, setEmail] = useState('superadmin@vetanos.in');
   const [password, setPassword] = useState('VetanOS@2026');
   const [error, setError] = useState('');
+  const activePayrollMonth = currentMonthLabelIst();
+  const activeFiscalYear = currentFiscalYearLabelIst();
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -20,7 +23,7 @@ export function LoginView({ onBackToLanding, onSignIn }: LoginViewProps) {
       return;
     }
     if (password.length < 4) {
-      setError('Please enter the demo password (VetanOS@2026).');
+      setError('Please enter the demo access code (VetanOS@2026).');
       return;
     }
     setError('');
@@ -91,7 +94,9 @@ export function LoginView({ onBackToLanding, onSignIn }: LoginViewProps) {
                       <div className="text-[11px] uppercase tracking-[0.12em] text-white/80">
                         Active Payroll Cycle
                       </div>
-                      <div className="font-serif-editorial text-[24px] leading-tight">April 2026</div>
+                      <div className="font-serif-editorial text-[24px] leading-tight">
+                        {activePayrollMonth}
+                      </div>
                     </div>
                     <div className="text-right tabular-nums text-[12.5px] text-white/90">
                       <div>EPF · ESIC · State PT</div>
@@ -116,12 +121,28 @@ export function LoginView({ onBackToLanding, onSignIn }: LoginViewProps) {
               </div>
             </div>
 
-            <div className="mt-8 pt-5 border-t border-[#e6e7ea] flex items-center justify-between text-[13px] text-[#7b7f8a]">
-              <span className="inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-[#2b8bf2]" />
-                <span>Seeded Password: <strong className="text-[#14161c] font-medium">VetanOS@2026</strong></span>
-              </span>
-              <span>FY 2026–27</span>
+            <div className="mt-8 space-y-3">
+              <div className="border border-[#e6e7ea] bg-white p-3.5 text-[12.5px] text-[#7b7f8a] leading-relaxed flex items-start gap-2.5">
+                <Info className="w-4 h-4 text-[#2b8bf2] shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-[#14161c] font-medium">Interactive Local Demo:</strong>{' '}
+                  Persona sign-in and workspace data run locally in your browser via{' '}
+                  <code className="text-[11.5px] text-[#14161c]">localStorage</code>. This preview
+                  demonstrates role workflows and is not production authentication or server-side
+                  security.
+                </div>
+              </div>
+              <div className="pt-4 border-t border-[#e6e7ea] flex items-center justify-between text-[13px] text-[#7b7f8a]">
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-[#2b8bf2]" />
+                  <span>
+                    Demo Access Code:{' '}
+                    <strong className="text-[#14161c] font-medium">VetanOS@2026</strong>{' '}
+                    <span className="text-[#7b7f8a]">(Local Preview)</span>
+                  </span>
+                </span>
+                <span>{activeFiscalYear}</span>
+              </div>
             </div>
           </div>
 
@@ -165,15 +186,18 @@ export function LoginView({ onBackToLanding, onSignIn }: LoginViewProps) {
                 </div>
               </div>
 
-              {/* Manual Email Sign-In */}
+              {/* Manual Demo Persona Sign-In */}
               <div className="pt-6 border-t border-[#e6e7ea]">
-                <h2 className="text-[16px] font-medium text-[#14161c] mb-4">
-                  Or sign in with credentials
+                <h2 className="text-[16px] font-medium text-[#14161c] mb-1">
+                  Or enter a demo persona email
                 </h2>
+                <p className="text-[13px] text-[#7b7f8a] mb-4">
+                  Switches the local browser session to the matching seeded VetanOS demo account.
+                </p>
                 <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end" noValidate>
                   <div className="sm:col-span-5">
                     <label htmlFor="login-email" className="block text-[12.5px] font-medium text-[#14161c] mb-1">
-                      Work email
+                      Demo work email
                     </label>
                     <input
                       id="login-email"
@@ -185,7 +209,7 @@ export function LoginView({ onBackToLanding, onSignIn }: LoginViewProps) {
                   </div>
                   <div className="sm:col-span-4">
                     <label htmlFor="login-pass" className="block text-[12.5px] font-medium text-[#14161c] mb-1">
-                      Password
+                      Demo access code
                     </label>
                     <input
                       id="login-pass"
@@ -200,7 +224,7 @@ export function LoginView({ onBackToLanding, onSignIn }: LoginViewProps) {
                       type="submit"
                       className="w-full h-[44px] bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14.5px] font-medium cursor-pointer transition-colors whitespace-nowrap"
                     >
-                      Sign In
+                      Enter Demo
                     </button>
                   </div>
                 </form>

@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { ArrowRight, Check, Clock, X } from 'lucide-react';
 import {
   HALDEN_ASSETS,
@@ -6,7 +7,11 @@ import {
   formatINR,
   formatINRCompact,
 } from '../../data/vetanosSeed';
-import { HrmsStore } from '../../state/useHrmsStore';
+import {
+  HrmsStore,
+  formatIsoDateDisplay,
+  todayDisplayIst,
+} from '../../state/useHrmsStore';
 import { EmptyState, KpiStrip, PageHeader, StatusLabel } from '../ui';
 
 interface DashboardModuleProps {
@@ -16,17 +21,41 @@ interface DashboardModuleProps {
 const AVATAR_POS = ['0% 0%', '100% 0%', '0% 100%', '100% 100%'];
 
 export function DashboardModule({ store }: DashboardModuleProps) {
-  const presentCount = store.attendance.filter(
-    (a) => a.status === 'PRESENT' || a.status === 'WFH' || a.status === 'LATE'
-  ).length;
-  const attendancePct =
-    store.employees.length > 0 ? Math.round((presentCount / store.employees.length) * 100) : 0;
+  const todayLabel = useMemo(() => todayDisplayIst(), []);
 
-  const pendingLeaves = store.leaveRequests.filter((l) => l.status === 'PENDING');
-  const pendingRegs = store.attendance.filter((a) => a.regularization?.status === 'PENDING');
+  // Date-aware attendance KPI strictly for today (IST) and active scope
+  const checkedInTodaySet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const a of store.todayAttendance) {
+      if (a.status === 'PRESENT' || a.status === 'WFH' || a.status === 'LATE') {
+        ids.add(a.employeeId);
+      }
+    }
+    return ids;
+  }, [store.todayAttendance]);
+
+  const presentCount = checkedInTodaySet.size;
+  const attendanceDenominator = store.isEmployeeSelfService ? 1 : store.employees.length;
+  const attendancePct =
+    attendanceDenominator > 0
+      ? Math.min(100, Math.round((presentCount / attendanceDenominator) * 100))
+      : 0;
+
+  const pendingLeaves = store.visibleLeaveRequests.filter((l) => l.status === 'PENDING');
+  const pendingRegs = store.visibleAttendance.filter(
+    (a) => a.regularization?.status === 'PENDING'
+  );
   const totalPending = pendingLeaves.length + pendingRegs.length;
 
-  const payrollSummaries = store.employees.map((emp) => {
+  // Scope payroll KPI to self for Employee role so company-wide payroll is not exposed
+  const payrollScopeEmployees = useMemo(() => {
+    if (store.isEmployeeSelfService && store.persona.employeeId) {
+      return store.allTenantEmployees.filter((e) => e.id === store.persona.employeeId);
+    }
+    return store.employees;
+  }, [store.allTenantEmployees, store.employees, store.isEmployeeSelfService, store.persona.employeeId]);
+
+  const payrollSummaries = payrollScopeEmployees.map((emp) => {
     const ent = LEGAL_ENTITIES.find((e) => e.id === emp.entityId);
     const lop = store.payrollRun.lopDaysByEmployee[emp.id] ?? 0;
     return calculateIndianPayroll(emp, ent, lop);
@@ -34,7 +63,8 @@ export function DashboardModule({ store }: DashboardModuleProps) {
 
   const totalNetPayout = payrollSummaries.reduce((acc, p) => acc + p.netPay, 0);
   const totalStatutory = payrollSummaries.reduce(
-    (acc, p) => acc + p.epfEmployee + p.epfEmployer + p.esicEmployee + p.professionalTax + p.tdsMonthly,
+    (acc, p) =>
+      acc + p.epfEmployee + p.epfEmployer + p.esicEmployee + p.professionalTax + p.tdsMonthly,
     0
   );
 
@@ -52,13 +82,14 @@ export function DashboardModule({ store }: DashboardModuleProps) {
   }));
   const maxDept = Math.max(1, ...deptCounts.map((d) => d.count));
 
-  const selfAtt = store.attendance.find((a) => a.employeeId === store.persona.employeeId);
+  // Strictly today's IST attendance record for the active persona
+  const selfAtt = store.selfTodayAttendance;
   const isClockedIn = Boolean(selfAtt?.checkIn && !selfAtt?.checkOut);
 
   return (
     <div className="space-y-8">
       <PageHeader
-        eyebrow={`${store.persona.roleLabel} · ${store.payrollRun.monthLabel} · Asia/Kolkata (IST)`}
+        eyebrow={`${store.persona.roleLabel} · ${todayLabel} · ${store.payrollRun.monthLabel} Cycle (IST)`}
         title={`Good day, ${store.persona.name.split(' ')[0]}`}
         actions={
           <>
@@ -68,14 +99,20 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               className="h-[42px] px-5 border border-[#e6e7ea] hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
             >
               <Clock className="w-4 h-4 text-[#2b8bf2]" />
-              <span>{isClockedIn ? `Clock Out (In ${selfAtt?.checkIn})` : 'Clock In Now'}</span>
+              <span>
+                {isClockedIn
+                  ? `Clock Out (In ${selfAtt?.checkIn})`
+                  : selfAtt?.checkOut
+                    ? `Resume Shift (Out ${selfAtt.checkOut})`
+                    : 'Clock In Now'}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => store.setActiveModule('payroll')}
               className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
             >
-              <span>Open Payroll Cycle</span>
+              <span>{store.isEmployeeSelfService ? 'My Payslip' : 'Open Payroll Cycle'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </>
@@ -96,15 +133,19 @@ export function DashboardModule({ store }: DashboardModuleProps) {
           },
           {
             id: 'attendance',
-            label: 'Attendance Today',
+            label: `Attendance (${formatIsoDateDisplay(store.todayIso)})`,
             value: `${attendancePct}%`,
-            sub: `${presentCount} of ${store.employees.length} checked in today`,
-            subTone: 'ok',
+            sub: store.isEmployeeSelfService
+              ? selfAtt?.checkIn
+                ? `Checked in at ${selfAtt.checkIn} IST`
+                : 'Not checked in today'
+              : `${presentCount} of ${store.employees.length} checked in today`,
+            subTone: presentCount > 0 ? 'ok' : 'warn',
             onClick: () => store.setActiveModule('attendance'),
           },
           {
             id: 'pending',
-            label: 'Pending Approvals',
+            label: store.isEmployeeSelfService ? 'My Pending Requests' : 'Pending Approvals',
             value: totalPending,
             sub: `${pendingLeaves.length} leave · ${pendingRegs.length} attendance`,
             subTone: 'warn',
@@ -112,9 +153,15 @@ export function DashboardModule({ store }: DashboardModuleProps) {
           },
           {
             id: 'payroll',
-            label: `${store.payrollRun.monthLabel} Net Payout`,
-            value: formatINRCompact(totalNetPayout),
-            sub: `Stage: ${store.payrollRun.stage} · ${formatINRCompact(totalStatutory)} statutory`,
+            label: store.isEmployeeSelfService
+              ? `${store.payrollRun.monthLabel} Est. Net`
+              : `${store.payrollRun.monthLabel} Net Payout`,
+            value: store.isEmployeeSelfService
+              ? formatINR(totalNetPayout)
+              : formatINRCompact(totalNetPayout),
+            sub: store.isEmployeeSelfService
+              ? `Cycle: ${store.payrollRun.stage} · Self-service payslip`
+              : `Stage: ${store.payrollRun.stage} · ${formatINRCompact(totalStatutory)} statutory`,
             subTone: 'accent',
             onClick: () => store.setActiveModule('payroll'),
           },
@@ -128,7 +175,9 @@ export function DashboardModule({ store }: DashboardModuleProps) {
           <div className="border border-[#e6e7ea]">
             <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
               <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
-                Action Queue — Leave &amp; Attendance
+                {store.isEmployeeSelfService
+                  ? 'My Pending Leave & Regularizations'
+                  : 'Action Queue — Leave & Attendance'}
               </h2>
               <button
                 type="button"
@@ -150,6 +199,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               <div className="divide-y divide-[#e6e7ea]">
                 {pendingLeaves.map((lv) => {
                   const emp = store.allTenantEmployees.find((e) => e.id === lv.employeeId);
+                  const canDecide = store.canApproveForEmployee(lv.employeeId);
                   return (
                     <div
                       key={lv.id}
@@ -177,7 +227,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                         </div>
                       </div>
 
-                      {store.canApproveLeave ? (
+                      {canDecide ? (
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
@@ -198,7 +248,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                         </div>
                       ) : (
                         <StatusLabel tone="warn" className="shrink-0">
-                          Awaiting Manager
+                          {store.persona.role === 'MANAGER' ? 'Outside Team' : 'Awaiting Manager'}
                         </StatusLabel>
                       )}
                     </div>
@@ -207,6 +257,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
 
                 {pendingRegs.map((att) => {
                   const emp = store.allTenantEmployees.find((e) => e.id === att.employeeId);
+                  const canDecide = store.canApproveForEmployee(att.employeeId);
                   return (
                     <div
                       key={att.id}
@@ -215,14 +266,16 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                       <div className="min-w-0">
                         <div className="text-[14px] font-medium text-[#14161c] truncate">
                           {emp?.name ?? 'Employee'} ·{' '}
-                          <span className="text-[#d97706] font-normal">Attendance Regularization</span>
+                          <span className="text-[#d97706] font-normal">
+                            Regularization ({formatIsoDateDisplay(att.date)})
+                          </span>
                         </div>
                         <div className="text-[12.5px] text-[#7b7f8a] truncate tabular-nums">
                           Requested {att.regularization?.requestedCheckIn}–
                           {att.regularization?.requestedCheckOut} · {att.regularization?.reason}
                         </div>
                       </div>
-                      {store.canApproveLeave ? (
+                      {canDecide ? (
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
@@ -243,7 +296,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                         </div>
                       ) : (
                         <StatusLabel tone="warn" className="shrink-0">
-                          Pending Review
+                          {store.persona.role === 'MANAGER' ? 'Outside Team' : 'Pending Review'}
                         </StatusLabel>
                       )}
                     </div>
@@ -261,7 +314,8 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                   {store.payrollRun.monthLabel} India Payroll Pipeline
                 </h2>
                 <div className="text-[12.5px] text-[#7b7f8a] tabular-nums">
-                  Last updated {store.payrollRun.lastUpdated} · Exact Net: {formatINR(totalNetPayout)}
+                  Last updated {store.payrollRun.lastUpdated}
+                  {!store.isEmployeeSelfService && ` · Exact Net: ${formatINR(totalNetPayout)}`}
                 </div>
               </div>
               <button
@@ -269,7 +323,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                 onClick={() => store.setActiveModule('payroll')}
                 className="text-[13px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] inline-flex items-center gap-1 cursor-pointer"
               >
-                <span>Manage cycle</span>
+                <span>{store.isEmployeeSelfService ? 'View my payslip' : 'Manage cycle'}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -314,7 +368,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
           </div>
         </div>
 
-        {/* Right: Halden-Style Department Headcount & Entity Statutory Chart */}
+        {/* Right: Department Headcount & Entity Statutory Metadata */}
         <div className="xl:col-span-5 space-y-6">
           <div className="border border-[#e6e7ea] p-5">
             <div className="flex items-center justify-between mb-5">

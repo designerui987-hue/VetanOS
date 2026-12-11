@@ -1,6 +1,6 @@
 {
-  "name": "Halden",
-  "description": "All-in-One CRM for Sales Teams — Halden landing page with an interactive cursor-torn paper sky WebGL shader.",
+  "name": "VetanOS",
+  "description": "Enterprise India-First People, Attendance, Leave, and Statutory Payroll HRMS.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

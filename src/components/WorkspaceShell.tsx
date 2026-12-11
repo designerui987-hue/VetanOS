@@ -129,7 +129,7 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
       {
         id: 'act-landing',
         group: 'Quick Actions',
-        title: 'View Halden Landing Page',
+        title: 'View VetanOS Landing Page',
         subtitle: 'Return to interactive sky-tear landing experience',
         action: () => {
           store.setView('landing');
@@ -170,7 +170,7 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
   const renderSidebarContent = (collapsed: boolean) => (
     <div className="h-full flex flex-col justify-between bg-white">
       <div>
-        {/* Brand lockup matching Halden white box + sharp controls */}
+        {/* Brand lockup — editorial white box + sharp controls */}
         <div
           className={`h-[60px] border-b border-[#e6e7ea] flex items-center ${
             collapsed ? 'justify-center px-2' : 'justify-between px-4'
@@ -249,9 +249,9 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
             const active = store.activeModule === item.id;
             const pendingBadge =
               item.id === 'leave'
-                ? store.leaveRequests.filter((l) => l.status === 'PENDING').length
+                ? store.visibleLeaveRequests.filter((l) => l.status === 'PENDING').length
                 : item.id === 'attendance'
-                  ? store.attendance.filter((a) => a.regularization?.status === 'PENDING').length
+                  ? store.visibleAttendance.filter((a) => a.regularization?.status === 'PENDING').length
                   : 0;
 
             return (

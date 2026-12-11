@@ -1,6 +1,15 @@
 import { useState } from 'react';
-import { Building2, Database, KeyRound, Lock, ShieldCheck, Users } from 'lucide-react';
-import { canProvisionAccounts } from '../services/provisioningPolicy';
+import {
+  AlertTriangle,
+  Building2,
+  Database,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import { useRbac } from '../hooks/useRbac';
+import { ALL_PERMISSIONS, RBAC_MODULES, RbacModule } from '../rbac';
 import { ROLE_LABELS, UserProfile } from '../services/userProfileService';
 import { WorkspaceModule } from '../state/useHrmsStore';
 import { AccountSecurityPanel } from './AccountSecurityPanel';
@@ -60,6 +69,16 @@ const MODULE_META: Record<
   },
 };
 
+const RBAC_MODULE_LABELS: Record<RbacModule, string> = {
+  dashboard: 'Dashboard',
+  people: 'People',
+  attendance: 'Attendance',
+  leave: 'Leave',
+  payroll: 'Payroll',
+  compensation: 'Compensation',
+  administration: 'Administration',
+};
+
 const MIGRATION_ROADMAP: Array<{
   moduleId: WorkspaceModule;
   name: string;
@@ -68,8 +87,8 @@ const MIGRATION_ROADMAP: Array<{
 }> = [
   {
     moduleId: 'dashboard',
-    name: 'Identity, Email/Password Auth & HR Account Provisioning',
-    scope: 'Firebase Auth + Firestore /users/{uid} + Cloud Function',
+    name: 'Identity, Email/Password Auth, RBAC Policy & HR Account Provisioning',
+    scope: 'Firebase Auth + Firestore /users/{uid} + Cloud Functions + Centralized RBAC',
     status: 'Connected',
   },
   {
@@ -102,14 +121,44 @@ export function LiveWorkspacePlaceholder({
   activeModule,
   userProfile,
 }: LiveWorkspacePlaceholderProps) {
-  const isHrAdmin = canProvisionAccounts(userProfile.role);
+  const rbac = useRbac();
+  const canAccessAdmin =
+    rbac.canAccessModule('administration') &&
+    (rbac.can('administration.provision_users', { tenantId: userProfile.tenantId }) ||
+      rbac.can('administration.view_users', { tenantId: userProfile.tenantId }));
+  const canAccessActiveModule = rbac.canAccessModule(activeModule);
+
   const [activeTab, setActiveTab] = useState<LiveTab>(
-    activeModule === 'people' && isHrAdmin ? 'accounts' : 'status'
+    activeModule === 'people' && canAccessAdmin ? 'accounts' : 'status'
   );
   const meta = MODULE_META[activeModule];
 
-  // Ensure non-HR users can never stay on the accounts tab
-  const effectiveTab: LiveTab = activeTab === 'accounts' && !isHrAdmin ? 'status' : activeTab;
+  // Ensure users without administration permissions cannot view HR account controls
+  const effectiveTab: LiveTab = activeTab === 'accounts' && !canAccessAdmin ? 'status' : activeTab;
+
+  if (!canAccessActiveModule) {
+    return (
+      <div className="space-y-6">
+        <PageHeader eyebrow={meta.eyebrow} title={meta.title} />
+        <div
+          role="alert"
+          className="border border-[#f5c2c7] bg-[#fff5f5] p-6 flex items-start gap-3"
+        >
+          <AlertTriangle className="w-5 h-5 text-[#dc2626] shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h2 className="text-[16px] font-medium text-[#14161c] m-0">
+              Access Restricted for Current Role
+            </h2>
+            <p className="text-[13.5px] text-[#4b5563] m-0 max-w-[68ch] leading-relaxed">
+              Your verified role ({ROLE_LABELS[userProfile.role]}) in tenant{' '}
+              <code className="text-[#14161c]">{userProfile.tenantId}</code> is not authorized to
+              access this module.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -145,7 +194,7 @@ export function LiveWorkspacePlaceholder({
         </div>
       </div>
 
-      {/* Workspace Utility Tabs (HR Account Management strictly visible to HR/Admins only) */}
+      {/* Workspace Utility Tabs (HR Account Provisioning strictly gated by RBAC administration permissions) */}
       <div className="flex flex-wrap border-b border-[#e6e7ea] gap-1">
         <button
           type="button"
@@ -160,7 +209,7 @@ export function LiveWorkspacePlaceholder({
           <span>Identity &amp; Migration Status</span>
         </button>
 
-        {isHrAdmin && (
+        {canAccessAdmin && (
           <button
             type="button"
             onClick={() => setActiveTab('accounts')}
@@ -189,7 +238,7 @@ export function LiveWorkspacePlaceholder({
         </button>
       </div>
 
-      {effectiveTab === 'accounts' && isHrAdmin && (
+      {effectiveTab === 'accounts' && canAccessAdmin && (
         <HrAccountManagementPanel callerProfile={userProfile} />
       )}
 
@@ -251,6 +300,52 @@ export function LiveWorkspacePlaceholder({
 
             <div className="px-5 py-3 bg-[#fafbfc] text-[12.5px] text-[#7b7f8a]">
               {meta.summary}
+            </div>
+          </div>
+
+          {/* Verified Tenant-Scoped RBAC Access Matrix Summary */}
+          <div className="border border-[#e6e7ea] bg-white">
+            <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#2b8bf2]" />
+                <h3 className="text-[14px] font-medium text-[#14161c] m-0">
+                  Verified Role-Based Access Scope
+                </h3>
+              </div>
+              <span className="text-[12px] text-[#7b7f8a] tabular-nums">
+                {rbac.permissions.length} of {ALL_PERMISSIONS.length} permissions active · Strictly
+                bound to <code className="text-[#14161c]">{userProfile.tenantId}</code>
+              </span>
+            </div>
+            <div className="divide-y divide-[#e6e7ea]">
+              {RBAC_MODULES.map((mod) => {
+                const modAllowed = rbac.canAccessModule(mod);
+                const grantedInMod = rbac.permissions.filter((p) => p.startsWith(`${mod}.`));
+                return (
+                  <div
+                    key={mod}
+                    className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-medium text-[#14161c]">
+                        {RBAC_MODULE_LABELS[mod]}
+                      </div>
+                      <div className="text-[12px] text-[#7b7f8a] truncate">
+                        {grantedInMod.length > 0
+                          ? grantedInMod.join(', ')
+                          : 'No permissions granted for this role'}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[12px] font-medium whitespace-nowrap ${
+                        modAllowed ? 'text-[#15803d]' : 'text-[#7b7f8a]'
+                      }`}
+                    >
+                      {modAllowed ? `Authorized (${grantedInMod.length})` : 'Restricted'}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

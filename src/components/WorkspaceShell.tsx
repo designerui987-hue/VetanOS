@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { PERSONAS } from '../data/vetanosSeed';
+import { useRbac } from '../hooks/useRbac';
 import { HrmsStore, WorkspaceModule } from '../state/useHrmsStore';
 import { ModalDialog, PopoverMenu } from './ui';
 
@@ -74,6 +75,18 @@ export function WorkspaceShell({
   const [cmdQuery, setCmdQuery] = useState('');
   const [cmdSelectedIdx, setCmdSelectedIdx] = useState(0);
 
+  const rbac = useRbac(store.isDemoPreview ? store.persona : null);
+  const visibleNavItems = useMemo(
+    () => NAV_ITEMS.filter((item) => rbac.canAccessModule(item.id)),
+    [rbac]
+  );
+  const canSearchEmployees =
+    rbac.can('people.view_directory') ||
+    rbac.can('people.view_team') ||
+    rbac.can('people.view_all');
+  const canClockInOut = rbac.can('attendance.check_in');
+  const activeModuleAuthorized = rbac.canAccessModule(store.activeModule);
+
   const unreadCount = store.notifications.filter((n) => !n.read).length;
 
   useEffect(() => {
@@ -101,7 +114,7 @@ export function WorkspaceShell({
 
   const commandResults = useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
-    const moduleEntries = NAV_ITEMS.map((item) => ({
+    const moduleEntries = visibleNavItems.map((item) => ({
       id: `mod-${item.id}`,
       group: 'Modules',
       title: item.label,
@@ -112,20 +125,22 @@ export function WorkspaceShell({
       },
     }));
 
-    const empEntries = store.employees.slice(0, 8).map((emp) => ({
-      id: `emp-${emp.id}`,
-      group: 'Employees',
-      title: emp.name,
-      subtitle: `${emp.code} · ${emp.designation} · ${emp.department}`,
-      action: () => {
-        store.setActiveModule('people');
-        setCmdOpen(false);
-        store.pushToast(`Located ${emp.name}`, `${emp.designation} (${emp.location})`);
-      },
-    }));
+    const empEntries = canSearchEmployees
+      ? store.employees.slice(0, 8).map((emp) => ({
+          id: `emp-${emp.id}`,
+          group: 'Employees',
+          title: emp.name,
+          subtitle: `${emp.code} · ${emp.designation} · ${emp.department}`,
+          action: () => {
+            store.setActiveModule('people');
+            setCmdOpen(false);
+            store.pushToast(`Located ${emp.name}`, `${emp.designation} (${emp.location})`);
+          },
+        }))
+      : [];
 
     const quickEntries = [
-      ...(store.isDemoPreview
+      ...(store.isDemoPreview && canClockInOut
         ? [
             {
               id: 'act-clock',
@@ -184,7 +199,7 @@ export function WorkspaceShell({
         item.subtitle.toLowerCase().includes(q) ||
         item.group.toLowerCase().includes(q)
     );
-  }, [cmdQuery, onSignOut, store]);
+  }, [canClockInOut, canSearchEmployees, cmdQuery, onSignOut, store, visibleNavItems]);
 
   useEffect(() => {
     setCmdSelectedIdx(0);
@@ -272,9 +287,9 @@ export function WorkspaceShell({
           </div>
         )}
 
-        {/* Navigation Links */}
+        {/* Navigation Links (filtered strictly by centralized RBAC module access) */}
         <nav aria-label="HRMS modules" className="py-3">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = store.activeModule === item.id;
             const pendingBadge =
@@ -673,8 +688,39 @@ export function WorkspaceShell({
             </div>
           )}
 
-          {/* Active Module Content */}
-          <main className="flex-1 p-5 md:p-8 bg-white workspace-main-content">{children}</main>
+          {/* Active Module Content (RBAC module-access guard) */}
+          <main className="flex-1 p-5 md:p-8 bg-white workspace-main-content">
+            {activeModuleAuthorized ? (
+              children
+            ) : (
+              <div
+                role="alert"
+                className="max-w-[640px] border border-[#f5c2c7] bg-[#fff5f5] p-6 space-y-3"
+              >
+                <div className="flex items-start gap-3">
+                  <ShieldCheck className="w-5 h-5 text-[#dc2626] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <h2 className="text-[16px] font-medium text-[#14161c] m-0">
+                      Access Denied — Module Not Authorized
+                    </h2>
+                    <p className="text-[13.5px] text-[#4b5563] m-0 leading-relaxed">
+                      Your assigned role ({store.persona.roleLabel}) does not have permission to
+                      access {MODULE_TITLES[store.activeModule]} in this session.
+                    </p>
+                  </div>
+                </div>
+                {visibleNavItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => store.setActiveModule(visibleNavItems[0].id)}
+                    className="h-[36px] px-4 bg-[#14161c] hover:bg-[#2c303a] text-white text-[13px] font-medium cursor-pointer transition-colors"
+                  >
+                    Return to {visibleNavItems[0].label}
+                  </button>
+                )}
+              </div>
+            )}
+          </main>
         </div>
       </div>
 

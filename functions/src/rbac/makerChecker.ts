@@ -1,0 +1,284 @@
+import { Permission } from './permissions';
+import {
+  AuthorizationDecision,
+  SessionMode,
+  TrustedAuthPrincipal,
+  authorizeAction,
+} from './evaluator';
+
+export type PayrollRunStage = 'DRAFT' | 'CALCULATED' | 'REVIEWED' | 'LOCKED' | 'EXPORTED';
+
+export type PayrollMakerCheckerAction =
+  | 'prepare'
+  | 'calculate'
+  | 'submit_for_review'
+  | 'review'
+  | 'approve'
+  | 'lock'
+  | 'export';
+
+export interface PayrollRunSecurityContext {
+  runId: string;
+  tenantId: string;
+  stage: PayrollRunStage;
+  /** UID of the maker who prepared/calculated/submitted this payroll run. */
+  preparedByUid?: string;
+  /** UID of the checker who reviewed/approved this payroll run. */
+  approvedByUid?: string;
+  /** Target environment (`live` or `demo_preview`). */
+  environment?: SessionMode;
+}
+
+export type PayrollMakerCheckerReasonCode =
+  | AuthorizationDecision['reasonCode']
+  | 'SELF_APPROVAL_PROHIBITED'
+  | 'CHECKER_MODIFICATION_PROHIBITED'
+  | 'INVALID_STAGE_TRANSITION'
+  | 'PAYROLL_IMMUTABLE'
+  | 'MISSING_PREPARER_IDENTITY'
+  | 'MISSING_APPROVAL_RECORD';
+
+export interface PayrollMakerCheckerDecision {
+  allowed: boolean;
+  reasonCode: PayrollMakerCheckerReasonCode;
+  message: string;
+  requiredPermission: Permission;
+  nextStage?: PayrollRunStage;
+}
+
+const ACTION_PERMISSION_MAP: Readonly<Record<PayrollMakerCheckerAction, Permission>> = {
+  prepare: 'payroll.prepare',
+  calculate: 'payroll.calculate',
+  submit_for_review: 'payroll.submit_for_review',
+  review: 'payroll.review',
+  approve: 'payroll.approve',
+  lock: 'payroll.lock',
+  export: 'payroll.export',
+};
+
+/**
+ * Trusted payroll maker/checker security evaluator.
+ *
+ * Enforces mandatory separation-of-duties controls in backend/domain logic:
+ * 1. Strict tenant isolation and active verified principal checks (delegated to `authorizeAction`).
+ * 2. Explicit action-level permission checks (`payroll.prepare`, `payroll.calculate`,
+ *    `payroll.submit_for_review`, `payroll.review`, `payroll.approve`, `payroll.lock`, `payroll.export`).
+ * 3. Maker/checker self-approval prohibition: the user who prepared/calculated a payroll run
+ *    (`preparedByUid`) can NEVER review or approve their own run — even if they hold `SUPER_ADMIN`.
+ * 4. Reviewer modification prohibition: a reviewer (`PAYROLL_REVIEWER`) cannot prepare,
+ *    calculate, or modify payroll inputs/calculations.
+ * 5. Stage immutability & transition guards:
+ *    - `prepare` / `calculate`: allowed only in `DRAFT` or `CALCULATED` (blocked once `REVIEWED`, `LOCKED`, or `EXPORTED`).
+ *    - `submit_for_review`: allowed only from `CALCULATED`.
+ *    - `review` / `approve`: allowed only from `CALCULATED` with a known different `preparedByUid`.
+ *    - `lock`: requires `payroll.lock`, `stage === 'REVIEWED'`, and an existing `approvedByUid`.
+ *    - `export`: requires `payroll.export` and `stage === 'LOCKED' || stage === 'EXPORTED'`.
+ */
+export function evaluatePayrollMakerChecker(
+  principal: TrustedAuthPrincipal | null | undefined,
+  action: PayrollMakerCheckerAction,
+  run: PayrollRunSecurityContext
+): PayrollMakerCheckerDecision {
+  const requiredPermission = ACTION_PERMISSION_MAP[action];
+
+  // Explicit reviewer modification guard before generic permission check for crisp audit semantics
+  if (
+    principal?.role === 'PAYROLL_REVIEWER' &&
+    (action === 'prepare' || action === 'calculate' || action === 'submit_for_review')
+  ) {
+    return {
+      allowed: false,
+      reasonCode: 'CHECKER_MODIFICATION_PROHIBITED',
+      message:
+        'Payroll Reviewers (checkers) cannot prepare, calculate, or modify payroll run figures.',
+      requiredPermission,
+    };
+  }
+
+  // Step 1: Base RBAC authorization (identity, verified email, ACTIVE status, tenant isolation, permission)
+  const baseDecision = authorizeAction(principal, requiredPermission, {
+    tenantId: run.tenantId,
+    environment: run.environment,
+  });
+
+  if (!baseDecision.allowed || !principal) {
+    return {
+      allowed: false,
+      reasonCode: baseDecision.reasonCode,
+      message: baseDecision.message,
+      requiredPermission,
+    };
+  }
+
+  // Step 2: Immutability protection once LOCKED or EXPORTED
+  if (
+    (run.stage === 'LOCKED' || run.stage === 'EXPORTED') &&
+    action !== 'export'
+  ) {
+    return {
+      allowed: false,
+      reasonCode: 'PAYROLL_IMMUTABLE',
+      message: `Payroll run '${run.runId}' is ${run.stage} and cannot be modified, recalculated, or re-approved.`,
+      requiredPermission,
+    };
+  }
+
+  // Step 3: Action-specific maker/checker and stage transition rules
+  switch (action) {
+    case 'prepare': {
+      if (run.stage !== 'DRAFT' && run.stage !== 'CALCULATED') {
+        return {
+          allowed: false,
+          reasonCode: 'INVALID_STAGE_TRANSITION',
+          message: `Cannot prepare payroll while run is in stage ${run.stage}.`,
+          requiredPermission,
+        };
+      }
+      return {
+        allowed: true,
+        reasonCode: 'ALLOWED',
+        message: 'Authorized to prepare payroll run.',
+        requiredPermission,
+        nextStage: 'DRAFT',
+      };
+    }
+
+    case 'calculate': {
+      if (run.stage !== 'DRAFT' && run.stage !== 'CALCULATED') {
+        return {
+          allowed: false,
+          reasonCode: 'INVALID_STAGE_TRANSITION',
+          message: `Cannot calculate payroll while run is in stage ${run.stage}.`,
+          requiredPermission,
+        };
+      }
+      return {
+        allowed: true,
+        reasonCode: 'ALLOWED',
+        message: 'Authorized to calculate payroll run.',
+        requiredPermission,
+        nextStage: 'CALCULATED',
+      };
+    }
+
+    case 'submit_for_review': {
+      if (run.stage !== 'CALCULATED') {
+        return {
+          allowed: false,
+          reasonCode: 'INVALID_STAGE_TRANSITION',
+          message: 'Only a CALCULATED payroll run can be submitted for checker review.',
+          requiredPermission,
+        };
+      }
+      return {
+        allowed: true,
+        reasonCode: 'ALLOWED',
+        message: 'Authorized to submit calculated payroll run for checker review.',
+        requiredPermission,
+        nextStage: 'CALCULATED',
+      };
+    }
+
+    case 'review':
+    case 'approve': {
+      if (run.stage !== 'CALCULATED') {
+        return {
+          allowed: false,
+          reasonCode: 'INVALID_STAGE_TRANSITION',
+          message: `Payroll run must be in CALCULATED stage before ${action} (current stage: ${run.stage}).`,
+          requiredPermission,
+        };
+      }
+
+      const preparerUid = typeof run.preparedByUid === 'string' ? run.preparedByUid.trim() : '';
+      if (!preparerUid) {
+        return {
+          allowed: false,
+          reasonCode: 'MISSING_PREPARER_IDENTITY',
+          message:
+            'Maker/checker verification requires a recorded preparer UID before review or approval.',
+          requiredPermission,
+        };
+      }
+
+      // Unconditional self-approval prohibition (applies to ALL roles including SUPER_ADMIN)
+      if (preparerUid === principal.uid) {
+        return {
+          allowed: false,
+          reasonCode: 'SELF_APPROVAL_PROHIBITED',
+          message:
+            'Maker/checker violation: the user who prepared this payroll run cannot review or approve their own payroll run.',
+          requiredPermission,
+        };
+      }
+
+      return {
+        allowed: true,
+        reasonCode: 'ALLOWED',
+        message:
+          action === 'approve'
+            ? 'Authorized checker approval granted.'
+            : 'Authorized checker review access granted.',
+        requiredPermission,
+        nextStage: action === 'approve' ? 'REVIEWED' : 'CALCULATED',
+      };
+    }
+
+    case 'lock': {
+      if (run.stage !== 'REVIEWED') {
+        return {
+          allowed: false,
+          reasonCode: 'INVALID_STAGE_TRANSITION',
+          message: `Payroll run must be REVIEWED (checker-approved) before locking (current stage: ${run.stage}).`,
+          requiredPermission,
+        };
+      }
+
+      const approverUid = typeof run.approvedByUid === 'string' ? run.approvedByUid.trim() : '';
+      if (!approverUid) {
+        return {
+          allowed: false,
+          reasonCode: 'MISSING_APPROVAL_RECORD',
+          message: 'Payroll run cannot be locked without a recorded checker approval UID.',
+          requiredPermission,
+        };
+      }
+
+      if (run.preparedByUid && run.preparedByUid === approverUid) {
+        return {
+          allowed: false,
+          reasonCode: 'SELF_APPROVAL_PROHIBITED',
+          message:
+            'Payroll run cannot be locked because preparer and approver identities are identical.',
+          requiredPermission,
+        };
+      }
+
+      return {
+        allowed: true,
+        reasonCode: 'ALLOWED',
+        message: 'Authorized to lock approved payroll run.',
+        requiredPermission,
+        nextStage: 'LOCKED',
+      };
+    }
+
+    case 'export': {
+      if (run.stage !== 'LOCKED' && run.stage !== 'EXPORTED') {
+        return {
+          allowed: false,
+          reasonCode: 'INVALID_STAGE_TRANSITION',
+          message: `Payroll export is only permitted once a run is LOCKED (current stage: ${run.stage}).`,
+          requiredPermission,
+        };
+      }
+      return {
+        allowed: true,
+        reasonCode: 'ALLOWED',
+        message: 'Authorized to export locked payroll run.',
+        requiredPermission,
+        nextStage: 'EXPORTED',
+      };
+    }
+  }
+}

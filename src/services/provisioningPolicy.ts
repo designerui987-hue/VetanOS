@@ -1,50 +1,26 @@
 import type { RoleCode } from '../data/vetanosSeed';
+import {
+  ASSIGNABLE_ROLES_BY_CALLER,
+  SUPPORTED_ROLES,
+  canCallerAssignRole,
+  getAssignableRolesForCaller,
+  roleHasPermission,
+} from '../rbac';
 
-export const SUPPORTED_ROLE_CODES: readonly RoleCode[] = [
-  'SUPER_ADMIN',
-  'TENANT_ADMIN',
-  'HR_ADMIN',
-  'MANAGER',
-  'PAYROLL_ADMIN',
-  'PAYROLL_REVIEWER',
-  'EMPLOYEE',
-] as const;
+export const SUPPORTED_ROLE_CODES: readonly RoleCode[] = SUPPORTED_ROLES;
 
-/**
- * Authoritative VetanOS role assignment matrix (mirrored in Cloud Functions and firestore.rules):
- * - SUPER_ADMIN (Tenant Super Admin): may assign any supported role within its own tenant.
- * - TENANT_ADMIN: may assign HR_ADMIN, MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
- * - HR_ADMIN: may assign MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
- * - All other roles: cannot provision or manage accounts.
- */
-export const ASSIGNABLE_ROLES_BY_CALLER: Readonly<Record<RoleCode, readonly RoleCode[]>> = {
-  SUPER_ADMIN: [
-    'SUPER_ADMIN',
-    'TENANT_ADMIN',
-    'HR_ADMIN',
-    'MANAGER',
-    'PAYROLL_ADMIN',
-    'PAYROLL_REVIEWER',
-    'EMPLOYEE',
-  ],
-  TENANT_ADMIN: ['HR_ADMIN', 'MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
-  HR_ADMIN: ['MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
-  MANAGER: [],
-  PAYROLL_ADMIN: [],
-  PAYROLL_REVIEWER: [],
-  EMPLOYEE: [],
-};
+export { ASSIGNABLE_ROLES_BY_CALLER };
 
 export function canProvisionAccounts(callerRole: RoleCode): boolean {
-  return ASSIGNABLE_ROLES_BY_CALLER[callerRole].length > 0;
+  return roleHasPermission(callerRole, 'administration.provision_users');
 }
 
 export function getAssignableRoles(callerRole: RoleCode): readonly RoleCode[] {
-  return ASSIGNABLE_ROLES_BY_CALLER[callerRole];
+  return getAssignableRolesForCaller(callerRole);
 }
 
 export function canAssignRole(callerRole: RoleCode, targetRole: RoleCode): boolean {
-  return ASSIGNABLE_ROLES_BY_CALLER[callerRole].includes(targetRole);
+  return canCallerAssignRole(callerRole, targetRole);
 }
 
 /**
@@ -62,6 +38,7 @@ export function canManageTargetAccount(params: {
 }): boolean {
   if (params.callerUid === params.targetUid) return false;
   if (params.callerTenantId !== params.targetTenantId) return false;
+  if (!roleHasPermission(params.callerRole, 'administration.update_user_status')) return false;
   return canAssignRole(params.callerRole, params.targetRole);
 }
 

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { RoleCode } from '../data/vetanosSeed';
+import { useRbac } from '../hooks/useRbac';
 import {
   ProvisionEmployeeResponse,
   formatProvisioningError,
@@ -24,8 +25,6 @@ import {
   updateEmployeeAccountStatusViaCloudFunction,
 } from '../services/accountProvisioningService';
 import {
-  canManageTargetAccount,
-  canProvisionAccounts,
   getAssignableRoles,
   validatePasswordStrength,
 } from '../services/provisioningPolicy';
@@ -42,6 +41,7 @@ interface HrAccountManagementPanelProps {
 
 export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementPanelProps) {
   const { revalidateSession } = useAuth();
+  const rbac = useRbac();
   const assignableRoles = getAssignableRoles(callerProfile.role);
 
   const [accounts, setAccounts] = useState<UserProfile[]>([]);
@@ -70,10 +70,16 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
   );
   const [copiedCredentials, setCopiedCredentials] = useState(false);
 
-  const isAuthorizedProvisioner = canProvisionAccounts(callerProfile.role);
+  const canViewUsers = rbac.can('administration.view_users', {
+    tenantId: callerProfile.tenantId,
+  });
+  const canProvisionUsers =
+    rbac.can('administration.provision_users', { tenantId: callerProfile.tenantId }) &&
+    rbac.can('administration.assign_roles', { tenantId: callerProfile.tenantId }) &&
+    assignableRoles.length > 0;
 
   const loadAccounts = useCallback(async () => {
-    if (!isAuthorizedProvisioner) {
+    if (!canViewUsers) {
       setLoadingAccounts(false);
       return;
     }
@@ -89,12 +95,12 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
     } finally {
       setLoadingAccounts(false);
     }
-  }, [callerProfile.tenantId, isAuthorizedProvisioner]);
+  }, [callerProfile.tenantId, canViewUsers]);
 
   useEffect(() => {
-    if (!isAuthorizedProvisioner) return;
+    if (!canViewUsers) return;
     void loadAccounts();
-  }, [isAuthorizedProvisioner, loadAccounts]);
+  }, [canViewUsers, loadAccounts]);
 
   // Ensure one-time initial password is cleared if this component unmounts
   useEffect(() => {
@@ -103,9 +109,25 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
     };
   }, []);
 
-  // Defense-in-depth UI guard: never render HR provisioning UI for non-HR/Admin roles
-  if (!isAuthorizedProvisioner) {
-    return null;
+  // Defense-in-depth UI guard: render clean access-denied panel if unauthorized
+  if (!canViewUsers && !canProvisionUsers) {
+    return (
+      <div
+        role="alert"
+        className="border border-[#f5c2c7] bg-[#fff5f5] p-5 flex items-start gap-3 text-[13.5px] text-[#991b1b]"
+      >
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+        <div>
+          <div className="font-medium text-[#14161c]">
+            Access Denied — Administration Permission Required
+          </div>
+          <p className="m-0 mt-1 text-[#4b5563]">
+            Your verified role ({ROLE_LABELS[callerProfile.role]}) does not include permission to
+            view or provision employee login accounts.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   const handleProvisionSubmit = async (e: React.FormEvent) => {
@@ -308,6 +330,7 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
       )}
 
       {/* PROVISION NEW EMPLOYEE ACCOUNT FORM */}
+      {canProvisionUsers && (
       <div className="border border-[#e6e7ea] bg-white">
         <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -498,8 +521,10 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
           </div>
         </form>
       </div>
+      )}
 
       {/* TENANT PROVISIONED ACCOUNTS DIRECTORY */}
+      {canViewUsers && (
       <div className="border border-[#e6e7ea] bg-white">
         <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex items-center justify-between gap-3">
           <div>
@@ -579,13 +604,11 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
                 </tr>
               ) : (
                 accounts.map((acc) => {
-                  const canManage = canManageTargetAccount({
-                    callerUid: callerProfile.uid,
-                    callerTenantId: callerProfile.tenantId,
-                    callerRole: callerProfile.role,
+                  const canManage = rbac.can('administration.update_user_status', {
+                    tenantId: acc.tenantId,
                     targetUid: acc.uid,
-                    targetTenantId: acc.tenantId,
                     targetRole: acc.role,
+                    disallowSelf: true,
                   });
                   const isSelf = acc.uid === callerProfile.uid;
                   const rowBusy = statusBusyUid === acc.uid;
@@ -680,6 +703,7 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 }

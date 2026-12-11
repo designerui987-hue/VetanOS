@@ -1,47 +1,28 @@
-export type RoleCode =
-  | 'SUPER_ADMIN'
-  | 'TENANT_ADMIN'
-  | 'HR_ADMIN'
-  | 'MANAGER'
-  | 'PAYROLL_ADMIN'
-  | 'PAYROLL_REVIEWER'
-  | 'EMPLOYEE';
+import {
+  ASSIGNABLE_ROLES_BY_CALLER,
+  AuditEventRecord,
+  Permission,
+  RoleCode,
+  SUPPORTED_ROLES,
+  TrustedAuthPrincipal,
+  UserAccountStatus,
+  VALID_ACCOUNT_STATUSES,
+  authorizeAction,
+  canCallerAssignRole,
+  createSafeAuditEvent,
+  isSupportedRole,
+  isValidAccountStatus,
+} from './rbac';
 
-export type UserAccountStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
-
-export const SUPPORTED_ROLES: readonly RoleCode[] = [
-  'SUPER_ADMIN',
-  'TENANT_ADMIN',
-  'HR_ADMIN',
-  'MANAGER',
-  'PAYROLL_ADMIN',
-  'PAYROLL_REVIEWER',
-  'EMPLOYEE',
-];
-
-export const VALID_ACCOUNT_STATUSES: readonly UserAccountStatus[] = [
-  'ACTIVE',
-  'INACTIVE',
-  'SUSPENDED',
-];
-
-export const ASSIGNABLE_ROLES_BY_CALLER: Readonly<Record<RoleCode, readonly RoleCode[]>> = {
-  SUPER_ADMIN: [
-    'SUPER_ADMIN',
-    'TENANT_ADMIN',
-    'HR_ADMIN',
-    'MANAGER',
-    'PAYROLL_ADMIN',
-    'PAYROLL_REVIEWER',
-    'EMPLOYEE',
-  ],
-  TENANT_ADMIN: ['HR_ADMIN', 'MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
-  HR_ADMIN: ['MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
-  MANAGER: [],
-  PAYROLL_ADMIN: [],
-  PAYROLL_REVIEWER: [],
-  EMPLOYEE: [],
+export {
+  ASSIGNABLE_ROLES_BY_CALLER,
+  SUPPORTED_ROLES,
+  VALID_ACCOUNT_STATUSES,
+  canCallerAssignRole,
+  isSupportedRole,
+  isValidAccountStatus,
 };
+export type { AuditEventRecord, RoleCode, UserAccountStatus };
 
 export interface CallerAuthContext {
   uid: string;
@@ -132,6 +113,8 @@ export interface ProvisioningDependencies {
   deleteAuthUser: (uid: string) => Promise<void>;
   writeUserProfile: (profile: StoredUserProfileRecord) => Promise<void>;
   generateInitialPassword: () => string;
+  /** Optional audit hook receiving sanitized AuditEventRecord (never contains passwords/tokens). */
+  onAuditEvent?: (event: AuditEventRecord) => void | Promise<void>;
 }
 
 export interface AccountStatusDependencies {
@@ -140,6 +123,8 @@ export interface AccountStatusDependencies {
   setAuthUserDisabled: (uid: string, disabled: boolean) => Promise<void>;
   updateUserProfileStatus: (uid: string, status: UserAccountStatus) => Promise<void>;
   revokeRefreshTokens?: (uid: string) => Promise<void>;
+  /** Optional audit hook receiving sanitized AuditEventRecord (never contains passwords/tokens). */
+  onAuditEvent?: (event: AuditEventRecord) => void | Promise<void>;
 }
 
 const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -149,16 +134,20 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-export function isSupportedRole(value: unknown): value is RoleCode {
-  return typeof value === 'string' && (SUPPORTED_ROLES as readonly string[]).includes(value);
-}
-
-export function isValidAccountStatus(value: unknown): value is UserAccountStatus {
-  return typeof value === 'string' && (VALID_ACCOUNT_STATUSES as readonly string[]).includes(value);
-}
-
-export function canCallerAssignRole(callerRole: RoleCode, targetRole: RoleCode): boolean {
-  return ASSIGNABLE_ROLES_BY_CALLER[callerRole].includes(targetRole);
+function buildTrustedLivePrincipal(
+  callerAuth: CallerAuthContext,
+  profile: StoredUserProfileRecord
+): TrustedAuthPrincipal {
+  return {
+    uid: profile.uid,
+    email: profile.email,
+    emailVerified: callerAuth.emailVerified,
+    tenantId: profile.tenantId,
+    employeeId: profile.employeeId,
+    role: profile.role,
+    status: profile.status,
+    sessionMode: 'live',
+  };
 }
 
 function validateInitialPassword(password: string): void {
@@ -191,7 +180,8 @@ function validateInitialPassword(password: string): void {
  */
 export async function verifyAuthorizedAdminCaller(
   callerAuth: CallerAuthContext | null | undefined,
-  getCallerProfile: (uid: string) => Promise<StoredUserProfileRecord | null>
+  getCallerProfile: (uid: string) => Promise<StoredUserProfileRecord | null>,
+  requiredPermission: Permission = 'administration.provision_users'
 ): Promise<StoredUserProfileRecord> {
   const callerUid = typeof callerAuth?.uid === 'string' ? callerAuth.uid.trim() : '';
   if (!callerAuth || !callerUid || callerUid.length > 128 || !VALID_ID_PATTERN.test(callerUid)) {
@@ -255,48 +245,48 @@ export async function verifyAuthorizedAdminCaller(
     );
   }
 
-  if (callerProfile.status !== 'ACTIVE') {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Only ACTIVE administrators may perform account management operations.'
-    );
-  }
-
-  if (!isSupportedRole(callerProfile.role)) {
-    throw new ProvisioningError('permission-denied', 'Your administrator role is invalid.');
-  }
-
-  if (ASSIGNABLE_ROLES_BY_CALLER[callerProfile.role].length === 0) {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Your role is not authorized to manage employee accounts.'
-    );
-  }
-
-  return {
+  const normalizedCaller: StoredUserProfileRecord = {
     ...callerProfile,
     uid: callerUid,
     email: profileEmail,
     tenantId: callerTenantId,
   };
+
+  // Delegate role, status, and permission checks to centralized RBAC evaluator
+  const callerPrincipal = buildTrustedLivePrincipal(callerAuth, normalizedCaller);
+  const decision = authorizeAction(callerPrincipal, requiredPermission, {
+    environment: 'live',
+  });
+
+  if (!decision.allowed) {
+    throw new ProvisioningError('permission-denied', decision.message);
+  }
+
+  return normalizedCaller;
 }
 
 /**
  * Authoritative HR account provisioning workflow.
  * - Verifies caller authentication, UID/email consistency, verified email, ACTIVE profile,
- *   and tenant HR/Admin role.
+ *   and tenant HR/Admin role via centralized RBAC policy (`administration.provision_users`
+ *   and `administration.assign_roles`).
  * - Enforces strict tenant isolation (including tenant-scoped SUPER_ADMIN).
  * - Enforces the exact role assignment hierarchy.
  * - Creates Firebase Auth email/password user + Firestore /users/{uid} document.
  * - Rolls back (deletes) the newly created Firebase Auth user if Firestore write fails.
- * - Never writes plaintext passwords into Firestore.
+ * - Never writes plaintext passwords into Firestore or audit events.
  */
 export async function executeProvisionEmployeeAccount(
   callerAuth: CallerAuthContext | null | undefined,
   rawInput: Partial<ProvisionEmployeeInput> | null | undefined,
   deps: ProvisioningDependencies
 ): Promise<ProvisionEmployeeResult> {
-  const callerProfile = await verifyAuthorizedAdminCaller(callerAuth, deps.getCallerProfile);
+  const callerProfile = await verifyAuthorizedAdminCaller(
+    callerAuth,
+    deps.getCallerProfile,
+    'administration.provision_users'
+  );
+  const callerPrincipal = buildTrustedLivePrincipal(callerAuth as CallerAuthContext, callerProfile);
 
   if (!rawInput || typeof rawInput !== 'object') {
     throw new ProvisioningError('invalid-argument', 'Provisioning payload is required.');
@@ -313,12 +303,13 @@ export async function executeProvisionEmployeeAccount(
   const status: 'ACTIVE' | 'INACTIVE' =
     rawInput.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
 
-  // Strict tenant isolation: even SUPER_ADMIN is tenant-scoped and cannot provision cross-tenant
-  if (requestedTenantId !== callerProfile.tenantId) {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Cross-tenant account provisioning is prohibited. Accounts may only be created inside your own tenant.'
-    );
+  // Centralized RBAC tenant isolation check (even SUPER_ADMIN is tenant-scoped)
+  const tenantDecision = authorizeAction(callerPrincipal, 'administration.provision_users', {
+    tenantId: requestedTenantId,
+    environment: 'live',
+  });
+  if (!tenantDecision.allowed) {
+    throw new ProvisioningError('permission-denied', tenantDecision.message);
   }
 
   if (!email || email.length < 3 || email.length > 254 || !BASIC_EMAIL_PATTERN.test(email)) {
@@ -343,11 +334,14 @@ export async function executeProvisionEmployeeAccount(
     throw new ProvisioningError('invalid-argument', 'A valid VetanOS role must be selected.');
   }
 
-  if (!canCallerAssignRole(callerProfile.role, role)) {
-    throw new ProvisioningError(
-      'permission-denied',
-      `Role ${callerProfile.role} is not permitted to assign role ${role}.`
-    );
+  // Centralized RBAC role assignment hierarchy check
+  const roleDecision = authorizeAction(callerPrincipal, 'administration.assign_roles', {
+    tenantId: requestedTenantId,
+    targetRole: role,
+    environment: 'live',
+  });
+  if (!roleDecision.allowed) {
+    throw new ProvisioningError('permission-denied', roleDecision.message);
   }
 
   const customPassword =
@@ -415,6 +409,37 @@ export async function executeProvisionEmployeeAccount(
     );
   }
 
+  // Emit sanitized audit event (password is NEVER included)
+  if (deps.onAuditEvent) {
+    try {
+      await deps.onAuditEvent(
+        createSafeAuditEvent({
+          eventType: 'user.provisioned',
+          outcome: 'SUCCESS',
+          actor: {
+            uid: callerProfile.uid,
+            role: callerProfile.role,
+            tenantId: callerProfile.tenantId,
+            employeeId: callerProfile.employeeId,
+          },
+          target: {
+            resourceType: 'user',
+            resourceId: createdUid,
+            tenantId: callerProfile.tenantId,
+            employeeId,
+          },
+          metadata: {
+            assignedRole: role,
+            initialStatus: status,
+            passwordGenerated,
+          },
+        })
+      );
+    } catch {
+      // Audit hook failure must not break already-committed provisioning
+    }
+  }
+
   return {
     uid: createdUid,
     email,
@@ -436,17 +461,22 @@ export async function executeProvisionEmployeeAccount(
  * - INACTIVE  -> Firebase Auth disabled = true
  * - SUSPENDED -> Firebase Auth disabled = true (preserves SUSPENDED distinction in Firestore)
  *
- * Enforces caller identity validation, tenant isolation, self-modification prevention,
- * and the existing role-management hierarchy. If Firestore update fails after Firebase Auth
- * succeeds, automatically compensates by restoring the prior Firebase Auth disabled state
- * and always fails loudly (never reporting partial failure as success).
+ * Enforces caller identity validation, centralized RBAC permission (`administration.update_user_status`),
+ * tenant isolation, self-modification prevention, and the existing role-management hierarchy.
+ * If Firestore update fails after Firebase Auth succeeds, automatically compensates by restoring
+ * the prior Firebase Auth disabled state and always fails loudly.
  */
 export async function executeUpdateEmployeeAccountStatus(
   callerAuth: CallerAuthContext | null | undefined,
   rawInput: Partial<UpdateEmployeeAccountStatusInput> | null | undefined,
   deps: AccountStatusDependencies
 ): Promise<UpdateEmployeeAccountStatusResult> {
-  const callerProfile = await verifyAuthorizedAdminCaller(callerAuth, deps.getUserProfile);
+  const callerProfile = await verifyAuthorizedAdminCaller(
+    callerAuth,
+    deps.getUserProfile,
+    'administration.update_user_status'
+  );
+  const callerPrincipal = buildTrustedLivePrincipal(callerAuth as CallerAuthContext, callerProfile);
 
   if (!rawInput || typeof rawInput !== 'object') {
     throw new ProvisioningError('invalid-argument', 'Account status update payload is required.');
@@ -465,12 +495,14 @@ export async function executeUpdateEmployeeAccountStatus(
     );
   }
 
-  // Prevent self-deactivation / self-status modification
-  if (targetUid === callerProfile.uid) {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Administrators cannot modify their own account activation status.'
-    );
+  // Prevent self-deactivation / self-status modification before loading target profile
+  const selfCheck = authorizeAction(callerPrincipal, 'administration.update_user_status', {
+    targetUid,
+    disallowSelf: true,
+    environment: 'live',
+  });
+  if (!selfCheck.allowed) {
+    throw new ProvisioningError('permission-denied', selfCheck.message);
   }
 
   const targetProfile = await deps.getUserProfile(targetUid);
@@ -495,20 +527,16 @@ export async function executeUpdateEmployeeAccountStatus(
     );
   }
 
-  // Strict tenant isolation
-  if (targetProfile.tenantId !== callerProfile.tenantId) {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Cross-tenant account status changes are prohibited.'
-    );
-  }
-
-  // Existing role hierarchy enforcement (blocks unauthorized peer/higher-role management)
-  if (!canCallerAssignRole(callerProfile.role, targetProfile.role)) {
-    throw new ProvisioningError(
-      'permission-denied',
-      `Role ${callerProfile.role} is not permitted to manage ${targetProfile.role} accounts.`
-    );
+  // Centralized RBAC check for tenant isolation + role hierarchy + self-action denial
+  const authzDecision = authorizeAction(callerPrincipal, 'administration.update_user_status', {
+    tenantId: targetProfile.tenantId,
+    targetUid: targetProfile.uid,
+    targetRole: targetProfile.role,
+    disallowSelf: true,
+    environment: 'live',
+  });
+  if (!authzDecision.allowed) {
+    throw new ProvisioningError('permission-denied', authzDecision.message);
   }
 
   const desiredAuthDisabled = nextStatus !== 'ACTIVE';
@@ -576,6 +604,37 @@ export async function executeUpdateEmployeeAccountStatus(
     } catch {
       // Non-fatal: Auth account is already disabled and Firestore profile is already updated;
       // client session revalidation also blocks active sessions on status check.
+    }
+  }
+
+  // Emit sanitized audit event for account status synchronization
+  if (deps.onAuditEvent) {
+    try {
+      await deps.onAuditEvent(
+        createSafeAuditEvent({
+          eventType: 'user.status_changed',
+          outcome: 'SUCCESS',
+          actor: {
+            uid: callerProfile.uid,
+            role: callerProfile.role,
+            tenantId: callerProfile.tenantId,
+            employeeId: callerProfile.employeeId,
+          },
+          target: {
+            resourceType: 'user',
+            resourceId: targetProfile.uid,
+            tenantId: targetProfile.tenantId,
+            employeeId: targetProfile.employeeId,
+          },
+          metadata: {
+            previousStatus: targetProfile.status,
+            nextStatus,
+            authDisabled: desiredAuthDisabled,
+          },
+        })
+      );
+    } catch {
+      // Non-fatal audit hook failure
     }
   }
 

@@ -512,6 +512,7 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       'leaves/lv-1',
       'payroll/run-2026-12',
       'compensation/comp-1',
+      'auditLogs/evt-1',
       'arbitraryCollection/doc-1',
     ];
 

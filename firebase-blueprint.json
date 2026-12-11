@@ -41,7 +41,7 @@
         },
         "role": {
           "type": "string",
-          "description": "Server-provisioned RBAC role.",
+          "description": "Server-provisioned tenant-scoped RBAC role. SUPER_ADMIN is tenant-scoped (Tenant Super Admin) and may only manage users within its own tenantId.",
           "enum": [
             "SUPER_ADMIN",
             "TENANT_ADMIN",
@@ -62,14 +62,12 @@
           ]
         },
         "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when the user profile was provisioned."
+          "type": "timestamp",
+          "description": "Firestore Timestamp recorded when the user profile was provisioned (request.time / serverTimestamp() on client write; plain ISO strings are rejected)."
         },
         "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the latest profile update."
+          "type": "timestamp",
+          "description": "Firestore Timestamp recorded on the latest user profile update (request.time / serverTimestamp() on client write; plain ISO strings are rejected)."
         }
       },
       "required": [

@@ -1,12 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveWorkspaceAccess } from '../src/context/AuthContext';
+import { Timestamp } from 'firebase/firestore';
+import {
+  ProfileRequestCoordinator,
+  resolveWorkspaceAccess,
+} from '../src/context/AuthContext';
 import { AuthUserSummary } from '../src/services/authService';
 import {
+  ROLE_LABELS,
   SUPPORTED_ROLES,
   buildAuthenticatedPersona,
+  isFirestoreTimestampLike,
+  normalizeEmail,
   validateAndResolveUserProfile,
 } from '../src/services/userProfileService';
+import {
+  DEMO_DATA_STORAGE_KEY,
+  DEMO_SESSION_STORAGE_KEY,
+  canRunDemoMutation,
+  createEmptyLiveDataset,
+  resolveInitialDatasetForMode,
+  shouldPersistDemoStorage,
+} from '../src/state/useHrmsStore';
+import { createInitialSeedData } from '../src/data/vetanosSeed';
 
 const SAMPLE_FIREBASE_USER: AuthUserSummary = {
   uid: 'uid_ananya_101',
@@ -15,6 +31,18 @@ const SAMPLE_FIREBASE_USER: AuthUserSummary = {
   photoURL: null,
   emailVerified: true,
 };
+
+const SECOND_FIREBASE_USER: AuthUserSummary = {
+  uid: 'uid_rohan_202',
+  email: 'rohan.deshmukh@apexfintech.in',
+  displayName: 'Rohan Deshmukh',
+  photoURL: null,
+  emailVerified: true,
+};
+
+function makeTimestamp(iso: string): Timestamp {
+  return Timestamp.fromDate(new Date(iso));
+}
 
 function makeValidRawProfile(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -25,16 +53,17 @@ function makeValidRawProfile(overrides: Record<string, unknown> = {}): Record<st
     employeeId: 'emp-102',
     role: 'HR_ADMIN',
     status: 'ACTIVE',
-    createdAt: '2026-12-10T09:00:00Z',
-    updatedAt: '2026-12-11T09:00:00Z',
+    createdAt: makeTimestamp('2026-12-10T09:00:00.000Z'),
+    updatedAt: makeTimestamp('2026-12-11T09:00:00.000Z'),
     ...overrides,
   };
 }
 
-test('1. Valid ACTIVE user profile resolves cleanly and grants live workspace access', () => {
+test('1. Valid ACTIVE user profile with Firestore Timestamps resolves cleanly and grants live workspace access', () => {
   const profileResult = validateAndResolveUserProfile(
     SAMPLE_FIREBASE_USER.uid,
-    makeValidRawProfile()
+    makeValidRawProfile(),
+    SAMPLE_FIREBASE_USER.email
   );
 
   assert.equal(profileResult.status, 'ACTIVE');
@@ -43,6 +72,8 @@ test('1. Valid ACTIVE user profile resolves cleanly and grants live workspace ac
   assert.equal(profileResult.profile.tenantId, 'meridian-cloud');
   assert.equal(profileResult.profile.role, 'HR_ADMIN');
   assert.equal(profileResult.profile.employeeId, 'emp-102');
+  assert.equal(profileResult.profile.createdAt, '2026-12-10T09:00:00.000Z');
+  assert.equal(profileResult.profile.updatedAt, '2026-12-11T09:00:00.000Z');
 
   const access = resolveWorkspaceAccess({
     demoPreviewEnabled: false,
@@ -59,23 +90,45 @@ test('1. Valid ACTIVE user profile resolves cleanly and grants live workspace ac
   assert.equal(access.denialMessage, null);
 });
 
-test('1b. Firestore Timestamp-like createdAt/updatedAt objects are accepted', () => {
-  const fakeTimestamp = { toDate: () => new Date('2026-12-11T10:30:00.000Z') };
-  const profileResult = validateAndResolveUserProfile(
+test('2. Timestamp validation strictly accepts Firestore Timestamps and rejects ISO strings or numbers', () => {
+  assert.equal(isFirestoreTimestampLike(makeTimestamp('2026-12-11T10:30:00.000Z')), true);
+  assert.equal(isFirestoreTimestampLike('2026-12-11T10:30:00.000Z'), false);
+  assert.equal(isFirestoreTimestampLike(Date.now()), false);
+  assert.equal(isFirestoreTimestampLike(null), false);
+  assert.equal(isFirestoreTimestampLike({ toDate: () => new Date('invalid') }), false);
+
+  // Plain ISO strings for createdAt/updatedAt must be rejected
+  const isoStringResult = validateAndResolveUserProfile(
     SAMPLE_FIREBASE_USER.uid,
     makeValidRawProfile({
-      createdAt: fakeTimestamp,
-      updatedAt: fakeTimestamp,
-    })
+      createdAt: '2026-12-10T09:00:00Z',
+      updatedAt: '2026-12-11T09:00:00Z',
+    }),
+    SAMPLE_FIREBASE_USER.email
   );
+  assert.equal(isoStringResult.status, 'INVALID_PROFILE');
+  assert.equal(isoStringResult.profile, null);
+  assert.match(isoStringResult.message, /Firestore Timestamp/i);
 
-  assert.equal(profileResult.status, 'ACTIVE');
-  assert.equal(profileResult.profile?.createdAt, '2026-12-11T10:30:00.000Z');
-  assert.equal(profileResult.profile?.updatedAt, '2026-12-11T10:30:00.000Z');
+  // Numeric epoch timestamps must also be rejected
+  const numericResult = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile({
+      createdAt: 1796893200000,
+      updatedAt: 1796979600000,
+    }),
+    SAMPLE_FIREBASE_USER.email
+  );
+  assert.equal(numericResult.status, 'INVALID_PROFILE');
+  assert.equal(numericResult.profile, null);
 });
 
-test('2. Missing Firestore user profile blocks workspace entry with HR activation message', () => {
-  const profileResult = validateAndResolveUserProfile(SAMPLE_FIREBASE_USER.uid, null);
+test('3. Missing Firestore user profile blocks workspace entry with HR activation message', () => {
+  const profileResult = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    null,
+    SAMPLE_FIREBASE_USER.email
+  );
 
   assert.equal(profileResult.status, 'MISSING_PROFILE');
   assert.equal(profileResult.profile, null);
@@ -95,10 +148,11 @@ test('2. Missing Firestore user profile blocks workspace entry with HR activatio
   assert.match(access.denialMessage ?? '', /awaiting HR administrator activation/i);
 });
 
-test('3. INACTIVE and SUSPENDED profiles are denied workspace entry', () => {
+test('4. INACTIVE and SUSPENDED profiles are denied workspace entry', () => {
   const inactiveResult = validateAndResolveUserProfile(
     SAMPLE_FIREBASE_USER.uid,
-    makeValidRawProfile({ status: 'INACTIVE' })
+    makeValidRawProfile({ status: 'INACTIVE' }),
+    SAMPLE_FIREBASE_USER.email
   );
   assert.equal(inactiveResult.status, 'INACTIVE_ACCOUNT');
 
@@ -115,7 +169,8 @@ test('3. INACTIVE and SUSPENDED profiles are denied workspace entry', () => {
 
   const suspendedResult = validateAndResolveUserProfile(
     SAMPLE_FIREBASE_USER.uid,
-    makeValidRawProfile({ status: 'SUSPENDED' })
+    makeValidRawProfile({ status: 'SUSPENDED' }),
+    SAMPLE_FIREBASE_USER.email
   );
   assert.equal(suspendedResult.status, 'SUSPENDED_ACCOUNT');
 
@@ -131,33 +186,17 @@ test('3. INACTIVE and SUSPENDED profiles are denied workspace entry', () => {
   assert.match(suspendedAccess.denialMessage ?? '', /suspended/i);
 });
 
-test('4. Invalid or unsupported role and UID mismatches are rejected', () => {
+test('5. Invalid roles rejected, all 7 supported roles accepted, and SUPER_ADMIN labeled Tenant Super Admin', () => {
+  assert.equal(ROLE_LABELS.SUPER_ADMIN, 'Tenant Super Admin');
+
   const invalidRoleResult = validateAndResolveUserProfile(
     SAMPLE_FIREBASE_USER.uid,
-    makeValidRawProfile({ role: 'OWNER_ROOT' })
+    makeValidRawProfile({ role: 'OWNER_ROOT' }),
+    SAMPLE_FIREBASE_USER.email
   );
   assert.equal(invalidRoleResult.status, 'INVALID_ROLE');
   assert.equal(invalidRoleResult.profile, null);
 
-  const access = resolveWorkspaceAccess({
-    demoPreviewEnabled: false,
-    authReady: true,
-    firebaseUser: SAMPLE_FIREBASE_USER,
-    profileResult: invalidRoleResult,
-    authError: null,
-  });
-  assert.equal(access.canEnterWorkspace, false);
-  assert.equal(access.liveStatus, 'access_denied');
-
-  // UID mismatch inside document must also be rejected
-  const mismatchResult = validateAndResolveUserProfile(
-    SAMPLE_FIREBASE_USER.uid,
-    makeValidRawProfile({ uid: 'some_other_uid' })
-  );
-  assert.equal(mismatchResult.status, 'INVALID_PROFILE');
-  assert.equal(mismatchResult.profile, null);
-
-  // Confirm all 7 required HRMS roles are supported
   for (const role of [
     'SUPER_ADMIN',
     'TENANT_ADMIN',
@@ -170,13 +209,117 @@ test('4. Invalid or unsupported role and UID mismatches are rejected', () => {
     assert.ok(SUPPORTED_ROLES.includes(role as (typeof SUPPORTED_ROLES)[number]));
     const res = validateAndResolveUserProfile(
       SAMPLE_FIREBASE_USER.uid,
-      makeValidRawProfile({ role })
+      makeValidRawProfile({ role }),
+      SAMPLE_FIREBASE_USER.email
     );
     assert.equal(res.status, 'ACTIVE');
   }
 });
 
-test('5. Tenant identity resolution preserves exact provisioned tenantId without cross-tenant fallback', () => {
+test('6. UID mismatch and email mismatch are denied at both profile validation and workspace access gate', () => {
+  // Normalized email equality policy accepts case/whitespace differences
+  assert.equal(normalizeEmail('  Ananya.Sharma@MeridianCloud.IN '), 'ananya.sharma@meridiancloud.in');
+
+  const normalizedMatch = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile({ email: '  ANANYA.SHARMA@MeridianCloud.IN  ' }),
+    SAMPLE_FIREBASE_USER.email
+  );
+  assert.equal(normalizedMatch.status, 'ACTIVE');
+
+  // Profile validator rejects email mismatch
+  const emailMismatchValidation = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile({ email: 'other.person@meridiancloud.in' }),
+    SAMPLE_FIREBASE_USER.email
+  );
+  assert.equal(emailMismatchValidation.status, 'INVALID_PROFILE');
+  assert.equal(emailMismatchValidation.profile, null);
+
+  // Defense-in-depth: even if an older ACTIVE profile for User A is passed while User B is signed in,
+  // resolveWorkspaceAccess MUST deny access on UID mismatch!
+  const userAProfile = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile(),
+    SAMPLE_FIREBASE_USER.email
+  );
+  assert.equal(userAProfile.status, 'ACTIVE');
+
+  const crossUserAccess = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: SECOND_FIREBASE_USER,
+    profileResult: userAProfile,
+    authError: null,
+  });
+  assert.equal(crossUserAccess.canEnterWorkspace, false);
+  assert.equal(crossUserAccess.liveStatus, 'access_denied');
+  assert.match(crossUserAccess.denialTitle ?? '', /Identity Verification Mismatch/i);
+
+  // Defense-in-depth: resolveWorkspaceAccess also denies if emails diverge for same UID
+  const spoofedEmailAccess = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: { ...SAMPLE_FIREBASE_USER, email: 'different@meridiancloud.in' },
+    profileResult: userAProfile,
+    authError: null,
+  });
+  assert.equal(spoofedEmailAccess.canEnterWorkspace, false);
+  assert.equal(spoofedEmailAccess.liveStatus, 'access_denied');
+  assert.match(spoofedEmailAccess.denialTitle ?? '', /Identity Email Mismatch/i);
+});
+
+test('7. ProfileRequestCoordinator rejects stale async profile responses on user switch or sign-out', async () => {
+  const coordinator = new ProfileRequestCoordinator();
+
+  // Simulate User A starting a slow profile request
+  const tokenA = coordinator.beginRequest(SAMPLE_FIREBASE_USER.uid);
+  assert.equal(coordinator.isCurrent(tokenA), true);
+
+  // While User A's request is still in flight, Firebase switches to User B
+  coordinator.setActiveUser(SECOND_FIREBASE_USER.uid);
+  assert.equal(coordinator.isCurrent(tokenA), false);
+
+  const tokenB = coordinator.beginRequest(SECOND_FIREBASE_USER.uid);
+  assert.equal(coordinator.isCurrent(tokenB), true);
+  assert.equal(coordinator.isCurrent(tokenA), false);
+
+  // Simulate out-of-order async settlement (User B resolves first, then User A resolves late)
+  let committedUid: string | null = null;
+  await Promise.all([
+    new Promise<void>((resolve) =>
+      setTimeout(() => {
+        if (coordinator.isCurrent(tokenA)) {
+          committedUid = tokenA.uid;
+        }
+        resolve();
+      }, 25)
+    ),
+    new Promise<void>((resolve) =>
+      setTimeout(() => {
+        if (coordinator.isCurrent(tokenB)) {
+          committedUid = tokenB.uid;
+        }
+        resolve();
+      }, 5)
+    ),
+  ]);
+
+  assert.equal(committedUid, SECOND_FIREBASE_USER.uid);
+
+  // Signing out invalidates User B's in-flight request immediately
+  const tokenB2 = coordinator.beginRequest(SECOND_FIREBASE_USER.uid);
+  assert.equal(coordinator.isCurrent(tokenB2), true);
+  coordinator.setActiveUser(null);
+  assert.equal(coordinator.isCurrent(tokenB2), false);
+
+  // Dispose invalidates everything
+  const tokenC = coordinator.beginRequest('uid_c');
+  coordinator.dispose();
+  assert.equal(coordinator.isCurrent(tokenC), false);
+});
+
+test('8. Tenant identity resolution preserves exact provisioned tenantId without cross-tenant fallback', () => {
   const apexProfile = validateAndResolveUserProfile(
     'uid_apex_01',
     makeValidRawProfile({
@@ -186,7 +329,8 @@ test('5. Tenant identity resolution preserves exact provisioned tenantId without
       tenantId: 'apex-fintech',
       employeeId: 'emp-201',
       role: 'TENANT_ADMIN',
-    })
+    }),
+    'meera@apexfintech.in'
   );
   assert.equal(apexProfile.status, 'ACTIVE');
   const apexPersona = buildAuthenticatedPersona(apexProfile.profile!);
@@ -195,7 +339,6 @@ test('5. Tenant identity resolution preserves exact provisioned tenantId without
   assert.equal(apexPersona.role, 'TENANT_ADMIN');
   assert.equal(apexPersona.employeeId, 'emp-201');
 
-  // Custom provisioned tenant must NEVER fall back to meridian-cloud
   const customTenantProfile = validateAndResolveUserProfile(
     'uid_custom_01',
     makeValidRawProfile({
@@ -204,30 +347,66 @@ test('5. Tenant identity resolution preserves exact provisioned tenantId without
       displayName: 'Karthik Rao',
       tenantId: 'acme-india-hq',
       employeeId: 'emp-901',
-      role: 'HR_ADMIN',
-    })
+      role: 'SUPER_ADMIN',
+    }),
+    'lead@acmeindia.in'
   );
   assert.equal(customTenantProfile.status, 'ACTIVE');
   const customPersona = buildAuthenticatedPersona(customTenantProfile.profile!);
   assert.equal(customPersona.tenantId, 'acme-india-hq');
   assert.equal(customPersona.tenantName, 'acme-india-hq');
+  assert.equal(customPersona.roleLabel, 'Tenant Super Admin');
   assert.notEqual(customPersona.tenantId, 'meridian-cloud');
 });
 
-test('6. Demo Preview isolation: works only when signed out and can NEVER override real Firebase auth', () => {
-  // Explicitly enabled while unauthenticated -> allowed as demo_preview only
-  const demoOnly = resolveWorkspaceAccess({
-    demoPreviewEnabled: true,
-    authReady: true,
-    firebaseUser: null,
-    profileResult: null,
-    authError: null,
-  });
-  assert.equal(demoOnly.canEnterWorkspace, true);
-  assert.equal(demoOnly.mode, 'demo_preview');
+test('9. Strict Live/Demo data & storage isolation: live session never accesses or persists demo data', () => {
+  let demoLoaderCalls = 0;
+  const spyLoadDemo = () => {
+    demoLoaderCalls += 1;
+    return createInitialSeedData();
+  };
 
-  // Once a real Firebase user is signed in with a missing profile, Demo Preview CANNOT bypass access denial
-  const missingProfile = validateAndResolveUserProfile(SAMPLE_FIREBASE_USER.uid, null);
+  // Live mode MUST NOT invoke demo loader and MUST start completely empty
+  const liveDataset = resolveInitialDatasetForMode('live', spyLoadDemo);
+  assert.equal(demoLoaderCalls, 0);
+  assert.equal(liveDataset.employees.length, 0);
+  assert.equal(liveDataset.attendance.length, 0);
+  assert.equal(liveDataset.leaveRequests.length, 0);
+  assert.equal(liveDataset.notifications.length, 0);
+  assert.equal(Object.keys(liveDataset.payrollByTenant).length, 0);
+
+  // Live mode MUST NEVER persist to demo localStorage or execute demo mutations
+  assert.equal(shouldPersistDemoStorage('live'), false);
+  assert.equal(canRunDemoMutation('live'), false);
+
+  // Demo Preview mode uses dedicated keys, loads seeded dataset, and permits demo persistence/mutations
+  assert.notEqual(DEMO_DATA_STORAGE_KEY, DEMO_SESSION_STORAGE_KEY);
+  assert.match(DEMO_DATA_STORAGE_KEY, /demo_preview/);
+  assert.match(DEMO_SESSION_STORAGE_KEY, /demo_preview/);
+  assert.equal(shouldPersistDemoStorage('demo_preview'), true);
+  assert.equal(canRunDemoMutation('demo_preview'), true);
+
+  const demoDataset = resolveInitialDatasetForMode('demo_preview', spyLoadDemo);
+  assert.equal(demoLoaderCalls, 1);
+  assert.ok(demoDataset.employees.length > 0);
+  assert.ok(Object.keys(demoDataset.payrollByTenant).length > 0);
+
+  // Explicit empty live dataset helper always produces fresh empty arrays/maps
+  const emptyCheck = createEmptyLiveDataset();
+  assert.deepEqual(emptyCheck, {
+    employees: [],
+    attendance: [],
+    leaveRequests: [],
+    notifications: [],
+    payrollByTenant: {},
+  });
+
+  // Demo Preview cannot override a real Firebase user with a missing profile
+  const missingProfile = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    null,
+    SAMPLE_FIREBASE_USER.email
+  );
   const blockedLive = resolveWorkspaceAccess({
     demoPreviewEnabled: true,
     authReady: true,
@@ -240,8 +419,7 @@ test('6. Demo Preview isolation: works only when signed out and can NEVER overri
   assert.equal(blockedLive.liveStatus, 'access_denied');
 });
 
-test('7. Session restoration loading state and clean sign-out transition', () => {
-  // Initial load before onAuthStateChanged resolves -> loading, blocked
+test('10. Session restoration loading state and clean sign-out transition', () => {
   const booting = resolveWorkspaceAccess({
     demoPreviewEnabled: false,
     authReady: false,
@@ -252,7 +430,6 @@ test('7. Session restoration loading state and clean sign-out transition', () =>
   assert.equal(booting.canEnterWorkspace, false);
   assert.equal(booting.liveStatus, 'loading');
 
-  // Firebase user restored, Firestore profile fetch in progress -> loading, blocked
   const fetchingProfile = resolveWorkspaceAccess({
     demoPreviewEnabled: false,
     authReady: true,
@@ -263,10 +440,10 @@ test('7. Session restoration loading state and clean sign-out transition', () =>
   assert.equal(fetchingProfile.canEnterWorkspace, false);
   assert.equal(fetchingProfile.liveStatus, 'loading');
 
-  // Restored active session -> allowed
   const activeProfile = validateAndResolveUserProfile(
     SAMPLE_FIREBASE_USER.uid,
-    makeValidRawProfile()
+    makeValidRawProfile(),
+    SAMPLE_FIREBASE_USER.email
   );
   const restored = resolveWorkspaceAccess({
     demoPreviewEnabled: false,
@@ -278,7 +455,6 @@ test('7. Session restoration loading state and clean sign-out transition', () =>
   assert.equal(restored.canEnterWorkspace, true);
   assert.equal(restored.liveStatus, 'authenticated_active');
 
-  // After sign-out -> unauthenticated, blocked
   const signedOut = resolveWorkspaceAccess({
     demoPreviewEnabled: false,
     authReady: true,

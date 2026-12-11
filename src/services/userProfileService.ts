@@ -13,7 +13,7 @@ export const SUPPORTED_ROLES: readonly RoleCode[] = [
 ] as const;
 
 export const ROLE_LABELS: Record<RoleCode, string> = {
-  SUPER_ADMIN: 'Platform Super Admin',
+  SUPER_ADMIN: 'Tenant Super Admin',
   TENANT_ADMIN: 'Tenant Admin',
   HR_ADMIN: 'HR Admin',
   MANAGER: 'Manager',
@@ -24,6 +24,12 @@ export const ROLE_LABELS: Record<RoleCode, string> = {
 
 export type UserAccountStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
 
+export interface FirestoreTimestampLike {
+  toDate: () => Date;
+  seconds?: number;
+  nanoseconds?: number;
+}
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -32,7 +38,9 @@ export interface UserProfile {
   employeeId: string;
   role: RoleCode;
   status: UserAccountStatus;
+  /** ISO-8601 representation converted strictly from a Firestore Timestamp field. */
   createdAt: string;
+  /** ISO-8601 representation converted strictly from a Firestore Timestamp field. */
   updatedAt: string;
 }
 
@@ -54,23 +62,41 @@ export interface ProfileResolutionResult {
 const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const VALID_STATUSES: readonly UserAccountStatus[] = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
 
-function normalizeTimestampValue(value: unknown): string | null {
-  if (typeof value === 'string' && value.trim().length > 0) {
-    return value.trim();
+/**
+ * Canonical email normalization policy used consistently across Firebase Auth
+ * and Firestore user profile verification: trim surrounding whitespace and
+ * compare case-insensitively (lowercased).
+ */
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/**
+ * Strict Firestore Timestamp check.
+ * Rejects plain ISO strings, numbers, null, or malformed objects so client
+ * validation stays strictly aligned with `data.createdAt is timestamp` in
+ * `firestore.rules`.
+ */
+export function isFirestoreTimestampLike(value: unknown): value is FirestoreTimestampLike {
+  if (!value || typeof value !== 'object') {
+    return false;
   }
-  if (
-    value &&
-    typeof value === 'object' &&
-    'toDate' in value &&
-    typeof (value as { toDate: unknown }).toDate === 'function'
-  ) {
-    try {
-      return (value as { toDate: () => Date }).toDate().toISOString();
-    } catch {
-      return null;
-    }
+  if (!('toDate' in value) || typeof (value as { toDate?: unknown }).toDate !== 'function') {
+    return false;
   }
-  return null;
+  try {
+    const date = (value as { toDate: () => Date }).toDate();
+    return date instanceof Date && Number.isFinite(date.getTime());
+  } catch {
+    return false;
+  }
+}
+
+function parseFirestoreTimestamp(value: unknown): string | null {
+  if (!isFirestoreTimestampLike(value)) {
+    return null;
+  }
+  return value.toDate().toISOString();
 }
 
 export function isSupportedRole(role: unknown): role is RoleCode {
@@ -79,11 +105,13 @@ export function isSupportedRole(role: unknown): role is RoleCode {
 
 /**
  * Pure validator & resolver for raw Firestore /users/{uid} documents.
- * Enforces blueprint constraints, UID integrity, valid RBAC role, tenantId, and ACTIVE status.
+ * Enforces blueprint constraints, UID integrity, normalized email alignment,
+ * Firestore Timestamp fields, valid RBAC role, tenantId, and ACTIVE status.
  */
 export function validateAndResolveUserProfile(
   expectedUid: string,
-  raw: Record<string, unknown> | null | undefined
+  raw: Record<string, unknown> | null | undefined,
+  expectedEmail?: string | null
 ): ProfileResolutionResult {
   if (!raw) {
     return {
@@ -102,8 +130,8 @@ export function validateAndResolveUserProfile(
   const employeeId = typeof raw.employeeId === 'string' ? raw.employeeId.trim() : '';
   const status = raw.status;
   const role = raw.role;
-  const createdAt = normalizeTimestampValue(raw.createdAt);
-  const updatedAt = normalizeTimestampValue(raw.updatedAt);
+  const createdAt = parseFirestoreTimestamp(raw.createdAt);
+  const updatedAt = parseFirestoreTimestamp(raw.updatedAt);
 
   if (
     !uid ||
@@ -120,17 +148,37 @@ export function validateAndResolveUserProfile(
     !VALID_ID_PATTERN.test(tenantId) ||
     !employeeId ||
     employeeId.length > 64 ||
-    !VALID_ID_PATTERN.test(employeeId) ||
-    !createdAt ||
-    !updatedAt
+    !VALID_ID_PATTERN.test(employeeId)
   ) {
     return {
       status: 'INVALID_PROFILE',
       profile: null,
       title: 'Incomplete Account Provisioning',
       message:
-        'Your VetanOS user profile is missing required identity fields (UID, tenant, employee ID, or timestamps). Contact your HR administrator.',
+        'Your VetanOS user profile is missing required identity fields or has a UID mismatch. Contact your HR administrator.',
     };
+  }
+
+  if (!createdAt || !updatedAt) {
+    return {
+      status: 'INVALID_PROFILE',
+      profile: null,
+      title: 'Invalid Profile Timestamp Schema',
+      message:
+        'Your VetanOS user profile must store createdAt and updatedAt as Firestore Timestamp fields (plain text date strings are not accepted). Contact your HR administrator.',
+    };
+  }
+
+  if (expectedEmail && expectedEmail.trim().length > 0) {
+    if (normalizeEmail(email) !== normalizeEmail(expectedEmail)) {
+      return {
+        status: 'INVALID_PROFILE',
+        profile: null,
+        title: 'Identity Email Mismatch',
+        message:
+          'Your provisioned VetanOS profile email does not match your signed-in Google account email. Contact your HR administrator.',
+      };
+    }
   }
 
   if (!isSupportedRole(role)) {
@@ -196,20 +244,27 @@ export function validateAndResolveUserProfile(
 /**
  * Fetches and validates the signed-in user's provisioned profile from /users/{uid}.
  */
-export async function fetchUserProfile(uid: string): Promise<ProfileResolutionResult> {
+export async function fetchUserProfile(
+  uid: string,
+  expectedEmail?: string | null
+): Promise<ProfileResolutionResult> {
   const path = `users/${uid}`;
   try {
     const snap = await getDoc(doc(getFirebaseDb(), 'users', uid));
     if (!snap.exists()) {
-      return validateAndResolveUserProfile(uid, null);
+      return validateAndResolveUserProfile(uid, null, expectedEmail);
     }
-    return validateAndResolveUserProfile(uid, snap.data() as Record<string, unknown>);
+    return validateAndResolveUserProfile(
+      uid,
+      snap.data() as Record<string, unknown>,
+      expectedEmail
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-const KNOWN_TENANT_NAMES: Record<TenantId, string> = {
+const KNOWN_TENANT_NAMES: Record<string, string> = {
   'meridian-cloud': 'Meridian Cloud Systems',
   'apex-fintech': 'Apex FinTech Solutions',
 };
@@ -221,9 +276,7 @@ const KNOWN_TENANT_NAMES: Record<TenantId, string> = {
 export function buildAuthenticatedPersona(profile: UserProfile): Persona {
   const matchedEntity = LEGAL_ENTITIES.find((e) => e.tenantId === profile.tenantId);
   const tenantName =
-    KNOWN_TENANT_NAMES[profile.tenantId as keyof typeof KNOWN_TENANT_NAMES] ??
-    matchedEntity?.name ??
-    profile.tenantId;
+    KNOWN_TENANT_NAMES[profile.tenantId] ?? matchedEntity?.name ?? profile.tenantId;
 
   return {
     id: `auth-${profile.uid}`,
@@ -231,7 +284,7 @@ export function buildAuthenticatedPersona(profile: UserProfile): Persona {
     name: profile.displayName,
     role: profile.role,
     roleLabel: ROLE_LABELS[profile.role],
-    tenantId: profile.tenantId,
+    tenantId: profile.tenantId as TenantId,
     tenantName,
     employeeId: profile.employeeId,
     summary: `Authenticated via Firebase · Tenant ${profile.tenantId}`,

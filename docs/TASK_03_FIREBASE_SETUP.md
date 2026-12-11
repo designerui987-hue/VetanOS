@@ -1,14 +1,14 @@
-# VetanOS HRMS — Task 03 Firebase Authentication & Secure Backend Foundation
+# VetanOS HRMS — Task 03 / 03.1 Firebase Authentication & Security Foundation
 
-This document describes the Firebase Authentication, Cloud Firestore user profile, and deny-by-default security rules foundation added in **Task 03 (Phase 1)**.
+This document describes the Firebase Authentication, Cloud Firestore user profile schema, Live vs. Demo Preview isolation, and Firestore Security Rules verification setup for VetanOS HRMS.
 
-> **Scope note (Phase 1 only):** Firebase Authentication and the `/users/{firebaseUid}` profile gate are live. Core HRMS domain modules (Employees, Attendance, Leave, and Payroll) remain intentionally unmigrated until subsequent tasks. Do **not** treat VetanOS as production-ready solely because Firebase Auth is integrated.
+> **Scope note (Phase 1 Foundation Only):** Firebase Authentication and the `/users/{firebaseUid}` identity gate are implemented. Core HRMS business modules (Employees, Attendance, Leave, and India Payroll) are **not** yet migrated to Firestore and remain intentionally locked (`allow read, write: if false`) in `firestore.rules`. When signed in via Live Firebase Authentication, VetanOS displays **"Firebase Authentication Connected — Live HR Data Not Yet Connected"** and never loads or displays seeded local demo data. Do **not** treat VetanOS as production-ready yet.
 
 ---
 
 ## 1. Provisioned Firebase Project & Database
 
-Provisioned via the native Google AI Studio Firebase integration flow (stored in `firebase-applet-config.json`):
+Provisioned via the native Google AI Studio Firebase integration flow (`firebase-applet-config.json`):
 
 | Setting | Provisioned Value |
 | --- | --- |
@@ -17,23 +17,23 @@ Provisioned via the native Google AI Studio Firebase integration flow (stored in
 | **Firestore Database ID** | `ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179` |
 | **Client SDK Initialization** | `src/lib/firebase.ts` (`getFirestore(app, firebaseConfig.firestoreDatabaseId)`) |
 
-No private keys, service-account JSON files, or secrets are stored in this repository.
+No service-account JSON credentials or private keys are committed to this repository.
 
 ---
 
-## 2. Firebase Console Verification Steps
+## 2. Firebase Console Authentication Setup
 
-Before testing Google Sign-In in the browser, verify these Firebase Console settings for project **`gen-lang-client-0179727947`**:
+Before testing Google Sign-In in the browser, verify these settings in **Firebase Console** for project **`gen-lang-client-0179727947`**:
 
-1. **Enable Google Sign-In Provider**
-   - Open **Firebase Console → Authentication → Sign-in method**.
-   - Ensure **Google** is enabled and has a valid support email configured.
+1. **Enable Google Sign-In**
+   - Go to **Authentication → Sign-in method**.
+   - Confirm **Google** is enabled with a valid project support email.
 2. **Verify Authorized Domains**
-   - Open **Firebase Console → Authentication → Settings → Authorized domains**.
-   - Ensure your runtime preview origin(s) (e.g., `localhost`, `*.run.app`, or your AI Studio preview domain) are listed so Google Sign-In popups succeed.
-3. **Confirm Named Firestore Database**
-   - Open **Firebase Console → Firestore Database**.
-   - Select the database **`ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`** (not `(default)`).
+   - Go to **Authentication → Settings → Authorized domains**.
+   - Ensure your runtime preview origin(s) (e.g., `localhost`, `*.run.app`, or your AI Studio preview domain) are listed.
+3. **Select the Named Firestore Database**
+   - Go to **Firestore Database**.
+   - Always select **`ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`** (not `(default)`).
 
 ---
 
@@ -41,91 +41,94 @@ Before testing Google Sign-In in the browser, verify these Firebase Console sett
 
 Every real VetanOS user must have a provisioned document at:
 
-`users/{firebaseUid}` (inside database `ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`)
+`users/{firebaseUid}` inside database `ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`
 
-### Required Fields
+### Required Fields (Strict Exact Key Set — No Extra Fields)
 
-| Field | Type | Constraints |
+| Field | Firestore Type | Constraints |
 | --- | --- | --- |
-| `uid` | `string` | Must exactly match the document ID (`firebaseUid`), `^[a-zA-Z0-9_-]+$`, max 128 chars |
-| `email` | `string` | Work email address (`3–254` chars) |
+| `uid` | `string` | Must exactly equal the document ID (`firebaseUid`), `^[a-zA-Z0-9_-]+$`, max 128 chars |
+| `email` | `string` | Work email address (`3–254` chars). Compared against Firebase Auth email using `email.trim().toLowerCase()`. |
 | `displayName` | `string` | Employee display name (`1–120` chars) |
-| `tenantId` | `string` | Organization tenant ID (e.g. `meridian-cloud`, `apex-fintech`, or a custom tenant ID), `^[a-zA-Z0-9_-]+$`, max 64 chars |
-| `employeeId` | `string` | Provisioned employee record ID (e.g. `emp-101`), `^[a-zA-Z0-9_-]+$`, max 64 chars |
+| `tenantId` | `string` | Tenant identifier (e.g., `meridian-cloud`, `apex-fintech`, or an organization slug), `^[a-zA-Z0-9_-]+$`, max 64 chars |
+| `employeeId` | `string` | Linked employee ID (e.g., `emp-101`), `^[a-zA-Z0-9_-]+$`, max 64 chars |
 | `role` | `string` | One of `SUPER_ADMIN`, `TENANT_ADMIN`, `HR_ADMIN`, `MANAGER`, `PAYROLL_ADMIN`, `PAYROLL_REVIEWER`, `EMPLOYEE` |
 | `status` | `string` | One of `ACTIVE`, `INACTIVE`, `SUSPENDED` (only `ACTIVE` may enter the workspace) |
-| `createdAt` | `timestamp` or `string` | Firestore Timestamp or ISO-8601 UTC string |
-| `updatedAt` | `timestamp` or `string` | Firestore Timestamp or ISO-8601 UTC string |
+| `createdAt` | **`timestamp`** | **Actual Firestore Timestamp only** (`serverTimestamp()` on client writes). Plain ISO date strings are **rejected** by both `firestore.rules` and `userProfileService.ts`. |
+| `updatedAt` | **`timestamp`** | **Actual Firestore Timestamp only** (`serverTimestamp()` on client writes). Plain ISO date strings are **rejected** by both `firestore.rules` and `userProfileService.ts`. |
+
+### `SUPER_ADMIN` Role Scope (Tenant-Scoped in Phase 1)
+
+- In Phase 1, **`SUPER_ADMIN` (Tenant Super Admin)** is **strictly tenant-scoped** to its own `tenantId`.
+- A `SUPER_ADMIN` can provision and manage users (including other `SUPER_ADMIN` profiles) **only inside their own tenant** and **cannot** read, list, create, or update users in any other tenant.
+- Cross-tenant platform administration is intentionally deferred until a dedicated, non-self-modifiable server-side authorization model is implemented.
 
 ---
 
-## 4. Provisioning the First Test User (Bootstrap)
+## 4. Provisioning the First Test User (Using Firestore `timestamp` Fields)
 
-Public self-registration and automatic admin provisioning are intentionally **disabled** in both the application and `firestore.rules`.
+Public self-registration and automatic admin creation are disabled.
 
-Follow these steps to provision your first test user safely:
+1. Open VetanOS (`#/login`) and click **Continue with Google** using your test Google account.
+2. VetanOS will block workspace entry because no profile exists yet and will display your **Signed-in Google email** and **Firebase UID** (with a **Copy** button).
+3. Copy your **Firebase UID**.
+4. Open **Firebase Console → Firestore Database**, switch to database **`ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`**, and open (or start) collection **`users`**.
+5. Click **Add document**, set **Document ID** to `<your-firebase-uid>`, and add each of the 9 fields with its **exact Firestore data type**:
 
-1. Open VetanOS and navigate to the **Sign In** screen (`#/login`).
-2. Click **Continue with Google** and sign in with your test Google account.
-3. Because no Firestore profile exists yet, VetanOS will block workspace entry and display:
-   - **"Your account is awaiting HR administrator activation..."**
-   - Your **Signed-in Google email** and **Firebase UID** (with a one-click **Copy** button).
-4. Copy your **Firebase UID**.
-5. Open **Firebase Console → Firestore Database**, switch to database **`ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`**, and create collection **`users`**.
-6. Add a new document with **Document ID = `<your-firebase-uid>`** and the exact required fields:
+| Field name | Type dropdown in Firebase Console | Example value |
+| --- | --- | --- |
+| `uid` | `string` | `<your-firebase-uid>` |
+| `email` | `string` | `your.name@company.com` (must match your signed-in Google email) |
+| `displayName` | `string` | `Your Name` |
+| `tenantId` | `string` | `meridian-cloud` |
+| `employeeId` | `string` | `emp-101` |
+| `role` | `string` | `SUPER_ADMIN` (or `HR_ADMIN`, `EMPLOYEE`, etc.) |
+| `status` | `string` | `ACTIVE` |
+| `createdAt` | **`timestamp`** | Select **Date** and **Time** via the Firebase Console timestamp picker |
+| `updatedAt` | **`timestamp`** | Select **Date** and **Time** via the Firebase Console timestamp picker |
 
-```json
-{
-  "uid": "<your-firebase-uid>",
-  "email": "your.name@company.com",
-  "displayName": "Your Name",
-  "tenantId": "meridian-cloud",
-  "employeeId": "emp-101",
-  "role": "SUPER_ADMIN",
-  "status": "ACTIVE",
-  "createdAt": "2026-12-11T09:00:00Z",
-  "updatedAt": "2026-12-11T09:00:00Z"
-}
-```
+> **Important:** Do **not** choose `string` and paste an ISO date string like `"2026-12-11T09:00:00Z"` for `createdAt` or `updatedAt`. Both `firestore.rules` (`data.createdAt is timestamp`) and `src/services/userProfileService.ts` enforce native Firestore `Timestamp` fields and will reject plain text strings.
 
-> Use Firestore `timestamp` fields or ISO-8601 strings for `createdAt` and `updatedAt` (both are accepted by `firestore.rules` and `userProfileService.ts`). Ensure **no extra unexpected fields** are added, as `firestore.rules` enforces strict schema keys via `hasOnly(...)`.
-
-7. Return to VetanOS and click **Check Access Again** (or refresh the page). VetanOS will fetch `users/{uid}`, confirm `status === 'ACTIVE'`, and open the workspace under your provisioned tenant and role.
+6. Click **Save**, return to VetanOS, and click **Check Access Again**. VetanOS will verify your profile and display **"Firebase Authentication Connected — Live HR Data Not Yet Connected"** with your verified tenant and role.
 
 ---
 
-## 5. Provisioning Subsequent Users
+## 5. Rules Lifecycle: Committed vs. Emulator-Tested vs. Published
 
-Once an active `SUPER_ADMIN`, `TENANT_ADMIN`, or `HR_ADMIN` exists for a tenant:
+Do not confuse a committed `firestore.rules` file in GitHub with rules published to the live Firebase project. Track all three stages separately:
 
-- Admins can provision additional users in the Firebase Console (or via a future admin provisioning UI in later tasks) under `users/{targetUid}`.
-- `firestore.rules` enforces that:
-  - Users can **never** self-register (`uid != request.auth.uid` on `create`).
-  - Only an `ACTIVE` `SUPER_ADMIN`, `TENANT_ADMIN`, or `HR_ADMIN` within the **same `tenantId`** can create user profiles for that tenant.
-  - Non-`SUPER_ADMIN` admins cannot assign `SUPER_ADMIN` or elevate their own role/tenant.
-  - Regular users may only read their own `users/{uid}` profile and can only update `displayName` and `updatedAt` (never `role`, `tenantId`, `status`, `employeeId`, `email`, or `uid`).
-  - Direct document deletion on `users/{uid}` is denied (`allow delete: if false`); deactivate or suspend accounts by updating `status` to `INACTIVE` or `SUSPENDED`.
+### Stage A — Rules Committed to GitHub
+- Source of truth in version control: `/firestore.rules` (accompanied by `/firebase.json` and `/firebase-blueprint.json`).
+- Committing `firestore.rules` to GitHub does **not** automatically publish it to Firebase.
+
+### Stage B — Rules Tested in the Firestore Emulator
+- Independent security rules unit tests live in `tests/firestore.rules.test.ts` using `@firebase/rules-unit-testing`.
+- Run locally (requires Node.js 22 and Java 21):
+  ```bash
+  npm run test:rules:emulator
+  ```
+- Runs automatically on every push/PR to `main` via `.github/workflows/ci.yml` (`npx --yes firebase-tools emulators:exec --only firestore --project demo-vetanos-rules "npm run test:rules"`).
+- Passing TypeScript checks or ordinary unit tests (`npm test`) does **not** verify `firestore.rules`; only the Firestore Rules Emulator test step verifies the actual rules engine behavior.
+
+### Stage C — Rules Published to the Live Firebase Project
+To publish or verify rules directly in **Firebase Console**:
+
+1. Open **Firebase Console → Firestore Database** for project **`gen-lang-client-0179727947`**.
+2. Select database **`ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`** in the database dropdown.
+3. Open the **Rules** tab.
+4. Compare the published rules against `/firestore.rules` in GitHub; if publishing manually, paste the exact contents of `/firestore.rules` and click **Publish**.
+5. Open the **Rules Playground** (Simulator) on that same **Rules** tab and verify:
+   - **Unauthenticated `get` on `/users/<uid>`** → Denied.
+   - **Authenticated `get` on own `/users/<uid>`** → Allowed.
+   - **Authenticated `EMPLOYEE` `get` on another user `/users/<otherUid>`** → Denied.
+   - **Authenticated `HR_ADMIN` `get` on another user in a different `tenantId`** → Denied.
+   - **Authenticated `EMPLOYEE` `update` changing `role` or `status`** → Denied.
+   - **Authenticated `SUPER_ADMIN` `delete` on `/users/<uid>`** → Denied.
+   - **Authenticated `SUPER_ADMIN` `get` on `/employees/emp-1` or `/payroll/run-1`** → Denied.
 
 ---
 
-## 6. How Tenant Isolation & Security Rules Work
+## 6. Live Authentication vs. Demo Preview Isolation
 
-- **Deny-by-default**: `firestore.rules` begins with `match /{document=**} { allow read, write: if false; }`.
-- **Server-enforced isolation**: Tenant checks evaluate the caller's own `users/{request.auth.uid}` document (`status == 'ACTIVE'` and `tenantId == resource.data.tenantId`). UI checks are strictly for user experience and are **not** relied upon for security.
-- **Future HRMS collections locked**: `tenants`, `employees`, `attendance`, `leaves`, `payroll`, and `compensation` are explicitly denied in `firestore.rules` until their dedicated migration tasks implement tenant-scoped schemas and rules.
-- **Demo Preview Mode isolation**: Demo Preview is strictly opt-in from the Sign-In screen when signed out, reads/writes only browser `localStorage`, never queries Firestore, never overrides a real Firebase Auth identity, and displays an explicit banner (`Demo Preview Mode`) with an `Exit Demo & Sign In` control.
-
-> **Recommendation before broad rollout:** Review and test `firestore.rules` with the Firebase Rules Simulator (or Firestore Emulator unit tests) against every role and edge case before onboarding real customer organizations.
-
----
-
-## 7. Verification Checklist
-
-Test each scenario after enabling Google Sign-In in Firebase Console:
-
-1. **Unprovisioned sign-in (missing profile):** Sign in with a Google account that has no `users/{uid}` document → confirm workspace entry is blocked with the HR activation message and UID copy helper.
-2. **Active provisioned user:** Create `users/{uid}` with `status: "ACTIVE"` → click **Check Access Again** → confirm workspace opens with the exact provisioned tenant and fixed role badge (no demo role-switcher menu).
-3. **Session restoration across refresh:** Reload the browser tab while on `#/workspace/dashboard` → confirm the authenticated session and Firestore profile restore automatically without re-entering Demo Preview.
-4. **Sign-out:** Click **Sign Out** → confirm Firebase session ends and user returns to the Sign-In screen (`#/login`). Navigating directly to `#/workspace/dashboard` while signed out must block workspace access.
-5. **Inactive / Suspended account:** Change `status` to `"INACTIVE"` or `"SUSPENDED"` in Firestore and refresh → confirm workspace entry is immediately denied with the matching status message.
-6. **Demo Preview isolation:** While signed out, launch any sample persona under **Demo Preview Mode** → confirm the amber Demo Preview banner is displayed and clicking **Exit Demo & Sign In** returns cleanly to real Firebase Auth.
+- **Live Authenticated Mode:** Never reads from or writes to Demo Preview `localStorage` keys (`vetanos_demo_preview_hrms_v1`, `vetanos_demo_preview_session_v1`), never loads seeded sample employees or sample payroll figures, disables demo-only mutations and demo reset, and shows the explicit **"Firebase Authentication Connected — Live HR Data Not Yet Connected"** state until Phase 2+ Firestore collections are migrated.
+- **Demo Preview Mode:** Available only when explicitly launched while signed out. Uses dedicated local sample storage, displays an explicit top banner, and never queries Firestore or impersonates a real Firebase identity.

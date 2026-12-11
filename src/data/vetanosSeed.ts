@@ -228,11 +228,11 @@ export const PERSONAS: Persona[] = [
     email: 'superadmin@vetanos.in',
     name: 'Aarav Kulkarni',
     role: 'SUPER_ADMIN',
-    roleLabel: 'Platform Super Admin',
+    roleLabel: 'Tenant Super Admin',
     tenantId: 'meridian-cloud',
     tenantName: 'Meridian Cloud Systems',
     employeeId: 'emp-1',
-    summary: 'Full access across entities, approvals, and payroll lock.',
+    summary: 'Tenant-scoped senior admin across legal entities, approvals, and payroll lock.',
   },
   {
     id: 'p-hr',
@@ -553,7 +553,7 @@ export interface SeedDataset {
   attendance: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
   notifications: NotificationItem[];
-  payrollByTenant: Record<TenantId, PayrollRunState>;
+  payrollByTenant: Record<string, PayrollRunState>;
 }
 
 export function createInitialSeedData(referenceDate: Date = new Date()): SeedDataset {

@@ -72,10 +72,13 @@ service cloud.firestore {
 
     function isSameTenant(tenantId) {
       return hasActiveProfile()
-        && isValidTenantId(tenantId)
+        && tenantId is string
         && callerProfile().tenantId == tenantId;
     }
 
+    // All roles (including SUPER_ADMIN / Tenant Super Admin) are strictly tenant-scoped
+    // in Phase 1; cross-tenant access is rejected unless a trusted platform-wide claim model
+    // is explicitly introduced in a future phase.
     function isTenantHrOrAdmin(tenantId) {
       return isSameTenant(tenantId)
         && callerProfile().role in ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'];
@@ -143,7 +146,6 @@ service cloud.firestore {
       // Strictly limited to active tenant HR/Admin querying documents within their own tenant.
       // Employees, Managers, Payroll roles, and cross-tenant queries are denied.
       allow list: if isSignedIn()
-        && resource != null
         && isTenantHrOrAdmin(resource.data.tenantId);
 
       // Create:

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { PERSONAS, Persona } from '../data/vetanosSeed';
 import { testFirestoreConnection } from '../lib/firebase';
 import {
@@ -13,6 +13,7 @@ import {
   UserProfile,
   buildAuthenticatedPersona,
   fetchUserProfile,
+  normalizeEmail,
 } from '../services/userProfileService';
 
 export type SessionMode = 'live' | 'demo_preview';
@@ -33,10 +34,55 @@ export interface AccessDecision {
 }
 
 /**
+ * Coordinates asynchronous profile fetches so stale responses from an earlier
+ * Firebase session or superseded refresh can NEVER overwrite the current user's state.
+ */
+export class ProfileRequestCoordinator {
+  private requestCounter = 0;
+  private activeUid: string | null = null;
+  private disposed = false;
+
+  /**
+   * Immediately binds the coordinator to a new identity (or null on sign-out)
+   * and invalidates every prior in-flight request.
+   */
+  setActiveUser(uid: string | null): number {
+    this.activeUid = uid;
+    this.requestCounter += 1;
+    return this.requestCounter;
+  }
+
+  /**
+   * Starts a new request token for the specified UID, invalidating earlier requests.
+   */
+  beginRequest(uid: string): { requestId: number; uid: string } {
+    this.activeUid = uid;
+    this.requestCounter += 1;
+    return { requestId: this.requestCounter, uid };
+  }
+
+  /**
+   * Returns true ONLY if the response belongs to the latest non-disposed request
+   * for the currently active Firebase UID.
+   */
+  isCurrent(token: { requestId: number; uid: string }): boolean {
+    return !this.disposed && token.requestId === this.requestCounter && token.uid === this.activeUid;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.activeUid = null;
+    this.requestCounter += 1;
+  }
+}
+
+/**
  * Pure access-gate resolver used by both AuthContext and automated regression tests.
  * Guarantees:
  * - Demo Preview is strictly explicit and never overrides an authenticated Firebase user.
- * - Normal mode requires both Firebase Auth AND a validated ACTIVE Firestore profile.
+ * - Normal mode requires Firebase Auth AND a validated ACTIVE Firestore profile whose
+ *   UID matches `firebaseUser.uid` and whose normalized email matches `firebaseUser.email`
+ *   whenever an authenticated email is present.
  */
 export function resolveWorkspaceAccess(params: {
   demoPreviewEnabled: boolean;
@@ -110,6 +156,32 @@ export function resolveWorkspaceAccess(params: {
   }
 
   if (profileResult.status === 'ACTIVE' && profileResult.profile) {
+    // Defense-in-depth: never allow a mismatched or stale user profile to grant access.
+    if (profileResult.profile.uid !== firebaseUser.uid) {
+      return {
+        canEnterWorkspace: false,
+        mode: 'live',
+        liveStatus: 'access_denied',
+        denialTitle: 'Identity Verification Mismatch',
+        denialMessage:
+          'The loaded VetanOS profile UID does not match your signed-in Firebase identity. Sign out and sign in again.',
+      };
+    }
+
+    // Where an authenticated email is available, enforce normalized email equality.
+    if (firebaseUser.email && firebaseUser.email.trim().length > 0) {
+      if (normalizeEmail(profileResult.profile.email) !== normalizeEmail(firebaseUser.email)) {
+        return {
+          canEnterWorkspace: false,
+          mode: 'live',
+          liveStatus: 'access_denied',
+          denialTitle: 'Identity Email Mismatch',
+          denialMessage:
+            'Your provisioned VetanOS profile email does not match your signed-in Google account email. Contact your HR administrator.',
+        };
+      }
+    }
+
     return {
       canEnterWorkspace: true,
       mode: 'live',
@@ -156,18 +228,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [demoPreviewEnabled, setDemoPreviewEnabled] = useState(false);
 
+  const coordinatorRef = useRef<ProfileRequestCoordinator>(new ProfileRequestCoordinator());
+
   // Startup Firestore connectivity check (once per browser session)
   useEffect(() => {
     void testFirestoreConnection();
   }, []);
 
   const loadProfileForUser = useCallback(async (user: AuthUserSummary) => {
+    const token = coordinatorRef.current.beginRequest(user.uid);
+    // Immediately clear prior profile & error state before awaiting Firestore
     setProfileResult(null);
     setAuthError(null);
     try {
-      const result = await fetchUserProfile(user.uid);
+      const result = await fetchUserProfile(user.uid, user.email);
+      if (!coordinatorRef.current.isCurrent(token)) {
+        return;
+      }
       setProfileResult(result);
     } catch (err) {
+      if (!coordinatorRef.current.isCurrent(token)) {
+        return;
+      }
       const msg =
         err instanceof Error && err.message.includes('Missing or insufficient permissions')
           ? 'Unable to verify your VetanOS account profile due to Firestore security rules. Please contact your administrator.'
@@ -179,15 +261,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Restore authenticated Firebase session automatically across page refreshes
   useEffect(() => {
-    let active = true;
+    const coordinator = new ProfileRequestCoordinator();
+    coordinatorRef.current = coordinator;
+
     const unsubscribe = subscribeToAuthChanges((user) => {
-      if (!active) return;
+      // Immediately clear previous profile & invalidate in-flight requests on any identity change
+      coordinator.setActiveUser(user?.uid ?? null);
+      setProfileResult(null);
+      setAuthError(null);
       setFirebaseUser(user);
       setAuthReady(true);
 
       if (!user) {
-        setProfileResult(null);
-        setAuthError(null);
         return;
       }
 
@@ -197,7 +282,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
-      active = false;
+      coordinator.dispose();
       unsubscribe();
     };
   }, [loadProfileForUser]);
@@ -221,13 +306,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [loadProfileForUser]);
 
   const logout = useCallback(async () => {
+    // Invalidate all in-flight profile fetches immediately before signing out
+    coordinatorRef.current.setActiveUser(null);
     setAuthError(null);
     setDemoPreviewEnabled(false);
+    setProfileResult(null);
     if (firebaseUser) {
       await signOutUser();
     }
     setFirebaseUser(null);
-    setProfileResult(null);
   }, [firebaseUser]);
 
   const refreshProfile = useCallback(async () => {

@@ -125,16 +125,20 @@ export function WorkspaceShell({
     }));
 
     const quickEntries = [
-      {
-        id: 'act-clock',
-        group: 'Quick Actions',
-        title: 'Toggle Today Clock-In / Clock-Out',
-        subtitle: 'Record live IST attendance timestamp',
-        action: () => {
-          store.clockToggleSelf();
-          setCmdOpen(false);
-        },
-      },
+      ...(store.isDemoPreview
+        ? [
+            {
+              id: 'act-clock',
+              group: 'Quick Actions',
+              title: 'Toggle Today Clock-In / Clock-Out',
+              subtitle: 'Record live IST attendance timestamp (Demo Preview)',
+              action: () => {
+                store.clockToggleSelf();
+                setCmdOpen(false);
+              },
+            },
+          ]
+        : []),
       {
         id: 'act-landing',
         group: 'Quick Actions',
@@ -476,23 +480,25 @@ export function WorkspaceShell({
                 </span>
               </button>
 
-              {/* Legal Entity Selector */}
-              <div className="relative flex items-center border border-[#e6e7ea] h-[36px] px-2.5 bg-white">
-                <Building2 className="w-3.5 h-3.5 text-[#2b8bf2] mr-1.5 shrink-0" />
-                <select
-                  aria-label="Filter by legal entity"
-                  value={store.entityFilter}
-                  onChange={(e) => store.setEntityFilter(e.target.value)}
-                  className="text-[13px] font-medium text-[#14161c] bg-transparent pr-1 focus:outline-none cursor-pointer"
-                >
-                  <option value="ALL">All Entities ({store.tenantEntities.length})</option>
-                  {store.tenantEntities.map((ent) => (
-                    <option key={ent.id} value={ent.id}>
-                      {ent.code} · {ent.ptState}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Legal Entity Selector (Demo Preview only until live entities migrate) */}
+              {store.isDemoPreview && (
+                <div className="relative flex items-center border border-[#e6e7ea] h-[36px] px-2.5 bg-white">
+                  <Building2 className="w-3.5 h-3.5 text-[#2b8bf2] mr-1.5 shrink-0" />
+                  <select
+                    aria-label="Filter by legal entity"
+                    value={store.entityFilter}
+                    onChange={(e) => store.setEntityFilter(e.target.value)}
+                    className="text-[13px] font-medium text-[#14161c] bg-transparent pr-1 focus:outline-none cursor-pointer"
+                  >
+                    <option value="ALL">All Entities ({store.tenantEntities.length})</option>
+                    {store.tenantEntities.map((ent) => (
+                      <option key={ent.id} value={ent.id}>
+                        {ent.code} · {ent.ptState}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Notifications Popover */}
               <PopoverMenu

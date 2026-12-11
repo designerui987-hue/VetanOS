@@ -74,9 +74,47 @@ export interface ToastMessage {
 
 type PersistedData = SeedDataset;
 
-const STORAGE_KEY = 'vetanos_halden_hrms_v1';
-const SESSION_KEY = 'vetanos_halden_session_v1';
+/** Dedicated localStorage keys strictly reserved for Demo Preview Mode. */
+export const DEMO_DATA_STORAGE_KEY = 'vetanos_demo_preview_hrms_v1';
+export const DEMO_SESSION_STORAGE_KEY = 'vetanos_demo_preview_session_v1';
 const VALID_MODULES: WorkspaceModule[] = ['dashboard', 'people', 'attendance', 'leave', 'payroll'];
+
+/**
+ * Empty non-seeded dataset used whenever VetanOS is in Live Authentication mode
+ * (before Phase 2+ Firestore HR data collections are migrated).
+ * Guarantees zero simulated employees, attendance, leave, or payroll records
+ * ever enter memory or render for real authenticated users.
+ */
+export function createEmptyLiveDataset(): PersistedData {
+  return {
+    employees: [],
+    attendance: [],
+    leaveRequests: [],
+    notifications: [],
+    payrollByTenant: {},
+  };
+}
+
+/**
+ * Pure state-isolation helpers tested directly by automated regression tests.
+ */
+export function resolveInitialDatasetForMode(
+  mode: SessionMode,
+  loadDemoDataset: () => PersistedData = loadDemoPersisted
+): PersistedData {
+  if (mode === 'demo_preview') {
+    return loadDemoDataset();
+  }
+  return createEmptyLiveDataset();
+}
+
+export function shouldPersistDemoStorage(mode: SessionMode): boolean {
+  return mode === 'demo_preview';
+}
+
+export function canRunDemoMutation(mode: SessionMode): boolean {
+  return mode === 'demo_preview';
+}
 
 function parseHashRoute(): { view: AppView; activeModule: WorkspaceModule } {
   if (typeof window === 'undefined') {
@@ -108,21 +146,21 @@ function buildHashRoute(view: AppView, activeModule: WorkspaceModule): string {
   return `#/workspace/${activeModule}`;
 }
 
-function loadSessionPersonaId(): string {
+function loadDemoSessionPersonaId(): string {
   try {
-    const saved = localStorage.getItem(SESSION_KEY);
+    const saved = localStorage.getItem(DEMO_SESSION_STORAGE_KEY);
     if (saved && PERSONAS.some((p) => p.id === saved)) {
       return saved;
     }
   } catch {
-    // fallback to default persona
+    // fallback to default demo persona
   }
   return PERSONAS[0].id;
 }
 
-function loadPersisted(): PersistedData {
+function loadDemoPersisted(): PersistedData {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(DEMO_DATA_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedData>;
       if (
@@ -159,22 +197,45 @@ export interface HrmsStoreAuthContext {
 
 export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
   const initialRoute = useMemo(() => parseHashRoute(), []);
-  const [data, setData] = useState<PersistedData>(() => loadPersisted());
+  const sessionMode: SessionMode = authContext?.mode ?? 'live';
+  const isLiveAuthenticated =
+    sessionMode === 'live' && Boolean(authContext?.authenticatedPersona);
+  const isDemoPreview = sessionMode === 'demo_preview';
+
+  // STRICT ISOLATION: Live mode NEVER loads demo localStorage or seeded sample records.
+  const [data, setData] = useState<PersistedData>(() =>
+    resolveInitialDatasetForMode(sessionMode, loadDemoPersisted)
+  );
   const dataRef = useRef<PersistedData>(data);
   dataRef.current = data;
 
   const [view, setViewState] = useState<AppView>(initialRoute.view);
   const [activeModule, setActiveModuleState] = useState<WorkspaceModule>(initialRoute.activeModule);
-  const [personaId, setPersonaId] = useState<string>(() => loadSessionPersonaId());
+  const [personaId, setPersonaId] = useState<string>(() =>
+    isDemoPreview ? loadDemoSessionPersonaId() : PERSONAS[0].id
+  );
   const [entityFilter, setEntityFilter] = useState<string>('ALL');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const sessionMode: SessionMode = authContext?.mode ?? 'demo_preview';
-  const isLiveAuthenticated =
-    sessionMode === 'live' && Boolean(authContext?.authenticatedPersona);
-  const isDemoPreview = sessionMode === 'demo_preview';
-
   const todayIso = todayIsoIst();
+
+  // Immediately isolate/reset in-memory dataset whenever switching between Demo Preview and Live mode.
+  const prevModeRef = useRef<SessionMode>(sessionMode);
+  useEffect(() => {
+    if (prevModeRef.current === sessionMode) return;
+    prevModeRef.current = sessionMode;
+    setEntityFilter('ALL');
+    if (sessionMode === 'demo_preview') {
+      const demoData = loadDemoPersisted();
+      dataRef.current = demoData;
+      setData(demoData);
+      setPersonaId(loadDemoSessionPersonaId());
+    } else {
+      const emptyLive = createEmptyLiveDataset();
+      dataRef.current = emptyLive;
+      setData(emptyLive);
+    }
+  }, [sessionMode]);
 
   const syncHash = useCallback((nextView: AppView, nextModule: WorkspaceModule) => {
     if (typeof window === 'undefined') return;
@@ -221,22 +282,25 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
+  // STRICT ISOLATION: Only persist Demo Preview dataset to Demo Preview localStorage keys.
+  // Live authenticated mode NEVER writes to demo localStorage.
   useEffect(() => {
+    if (!shouldPersistDemoStorage(sessionMode)) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.setItem(DEMO_DATA_STORAGE_KEY, JSON.stringify(data));
     } catch {
       // ignore storage quota issues
     }
-  }, [data]);
+  }, [data, sessionMode]);
 
   useEffect(() => {
-    if (!isDemoPreview) return;
+    if (!shouldPersistDemoStorage(sessionMode)) return;
     try {
-      localStorage.setItem(SESSION_KEY, personaId);
+      localStorage.setItem(DEMO_SESSION_STORAGE_KEY, personaId);
     } catch {
       // ignore storage quota issues
     }
-  }, [isDemoPreview, personaId]);
+  }, [personaId, sessionMode]);
 
   const persona: Persona = useMemo(() => {
     if (isLiveAuthenticated && authContext?.authenticatedPersona) {
@@ -247,9 +311,10 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
 
   const tenantId: TenantId = persona.tenantId;
 
+  // Live mode does not expose seeded demo legal entities as real company entities
   const tenantEntities = useMemo(
-    () => LEGAL_ENTITIES.filter((e) => e.tenantId === tenantId),
-    [tenantId]
+    () => (isDemoPreview ? LEGAL_ENTITIES.filter((e) => e.tenantId === tenantId) : []),
+    [isDemoPreview, tenantId]
   );
 
   // Reset entity filter if switching tenants or if selected entity doesn't belong to tenant
@@ -294,13 +359,27 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     [isLiveAuthenticated, pushToast, syncHash, tenantId]
   );
 
-  const commitData = useCallback((next: PersistedData) => {
-    dataRef.current = next;
-    setData(next);
-  }, []);
+  const commitDemoData = useCallback(
+    (next: PersistedData) => {
+      if (!canRunDemoMutation(sessionMode)) return;
+      dataRef.current = next;
+      setData(next);
+    },
+    [sessionMode]
+  );
 
-  const runTransition = useCallback(
+  const runDemoTransition = useCallback(
     (fn: (latest: PersistedData) => DomainTransitionResult): DomainTransitionResult => {
+      if (!canRunDemoMutation(sessionMode)) {
+        const blocked: DomainTransitionResult = {
+          state: dataRef.current,
+          ok: false,
+          title: 'Live HR data not yet connected',
+          detail: 'Local demo mutations are disabled during Live Firebase Authentication.',
+        };
+        pushToast(blocked.title, blocked.detail);
+        return blocked;
+      }
       const res = fn(dataRef.current);
       if (res.ok) {
         dataRef.current = res.state;
@@ -311,10 +390,10 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
       }
       return res;
     },
-    [pushToast]
+    [pushToast, sessionMode]
   );
 
-  // Role capabilities (client-side demo RBAC; NOT a replacement for server-side authorization)
+  // Role capabilities (client-side UI helpers; Firestore rules enforce server-side security)
   const {
     canManagePeople,
     canApproveLeave,
@@ -323,10 +402,10 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     isEmployeeSelfService,
   } = useMemo(() => getRoleCapabilities(persona), [persona]);
 
-  // Scoped views by active tenant + optional legal entity filter
+  // Scoped views by active tenant + optional legal entity filter (empty in live mode until migrated)
   const allTenantEmployees = useMemo(
-    () => data.employees.filter((e) => e.tenantId === tenantId),
-    [data.employees, tenantId]
+    () => (isDemoPreview ? data.employees.filter((e) => e.tenantId === tenantId) : []),
+    [data.employees, isDemoPreview, tenantId]
   );
 
   const employees = useMemo(
@@ -337,21 +416,25 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
 
   const attendance = useMemo(
     () =>
-      data.attendance.filter(
-        (a) => a.tenantId === tenantId && (entityFilter === 'ALL' || a.entityId === entityFilter)
-      ),
-    [data.attendance, tenantId, entityFilter]
+      isDemoPreview
+        ? data.attendance.filter(
+            (a) =>
+              a.tenantId === tenantId && (entityFilter === 'ALL' || a.entityId === entityFilter)
+          )
+        : [],
+    [data.attendance, entityFilter, isDemoPreview, tenantId]
   );
 
   // Role-scoped attendance visibility (Employee sees self-only; other roles see tenant/entity scope)
   const visibleAttendance = useMemo(() => {
+    if (!isDemoPreview) return [];
     if (isEmployeeSelfService && persona.employeeId) {
       return data.attendance.filter(
         (a) => a.tenantId === tenantId && a.employeeId === persona.employeeId
       );
     }
     return attendance;
-  }, [attendance, data.attendance, isEmployeeSelfService, persona.employeeId, tenantId]);
+  }, [attendance, data.attendance, isDemoPreview, isEmployeeSelfService, persona.employeeId, tenantId]);
 
   // Date-aware current IST day attendance records
   const todayAttendance = useMemo(
@@ -361,56 +444,68 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
 
   // Strictly the logged-in persona's own attendance record for TODAY (IST) only
   const selfTodayAttendance = useMemo(() => {
+    if (!isDemoPreview) return undefined;
     const targetEmpId = persona.employeeId ?? allTenantEmployees[0]?.id;
     if (!targetEmpId) return undefined;
     return data.attendance.find(
       (a) => a.tenantId === tenantId && a.employeeId === targetEmpId && a.date === todayIso
     );
-  }, [allTenantEmployees, data.attendance, persona.employeeId, tenantId, todayIso]);
+  }, [allTenantEmployees, data.attendance, isDemoPreview, persona.employeeId, tenantId, todayIso]);
 
   const leaveRequests = useMemo(
     () =>
-      data.leaveRequests.filter(
-        (l) => l.tenantId === tenantId && (entityFilter === 'ALL' || l.entityId === entityFilter)
-      ),
-    [data.leaveRequests, tenantId, entityFilter]
+      isDemoPreview
+        ? data.leaveRequests.filter(
+            (l) =>
+              l.tenantId === tenantId && (entityFilter === 'ALL' || l.entityId === entityFilter)
+          )
+        : [],
+    [data.leaveRequests, entityFilter, isDemoPreview, tenantId]
   );
 
   // Role-scoped leave visibility (Employee sees self-only; other roles see tenant/entity scope)
   const visibleLeaveRequests = useMemo(() => {
+    if (!isDemoPreview) return [];
     if (isEmployeeSelfService && persona.employeeId) {
       return data.leaveRequests.filter(
         (l) => l.tenantId === tenantId && l.employeeId === persona.employeeId
       );
     }
     return leaveRequests;
-  }, [data.leaveRequests, isEmployeeSelfService, leaveRequests, persona.employeeId, tenantId]);
+  }, [data.leaveRequests, isDemoPreview, isEmployeeSelfService, leaveRequests, persona.employeeId, tenantId]);
 
   // Strict privacy-aware notifications scoped by tenant, recipientEmployeeId, and role audience
   const notifications = useMemo(
-    () => getVisibleNotifications(data.notifications, persona, allTenantEmployees),
-    [allTenantEmployees, data.notifications, persona]
+    () =>
+      isDemoPreview
+        ? getVisibleNotifications(data.notifications, persona, allTenantEmployees)
+        : [],
+    [allTenantEmployees, data.notifications, isDemoPreview, persona]
   );
 
   // Role-scoped pending queue used consistently by Dashboard Action Queue and Sidebar badges
   const pendingQueue = useMemo(
-    () => getRoleScopedPendingQueue(data, persona, entityFilter),
-    [data, entityFilter, persona]
+    () =>
+      isDemoPreview
+        ? getRoleScopedPendingQueue(data, persona, entityFilter)
+        : { pendingLeaves: [], pendingRegularizations: [] },
+    [data, entityFilter, isDemoPreview, persona]
   );
 
   const payrollRun: PayrollRunState = useMemo(() => {
-    return (
-      data.payrollByTenant[tenantId] ?? {
-        monthLabel: currentMonthLabelIst(),
-        stage: 'DRAFT',
-        lastUpdated: `${todayDisplayIst()}, 09:00 IST`,
-        lopDaysByEmployee: {},
-      }
-    );
-  }, [data.payrollByTenant, tenantId]);
-  const payrollInputsEditable = isPayrollInputsEditable(payrollRun.stage);
-  const payrollImmutable = isPayrollImmutable(payrollRun.stage);
-  const canReopenPayroll = canReopenPayrollToDraft(payrollRun.stage, canMakePayroll);
+    if (isDemoPreview && data.payrollByTenant[tenantId]) {
+      return data.payrollByTenant[tenantId];
+    }
+    return {
+      monthLabel: currentMonthLabelIst(),
+      stage: 'DRAFT',
+      lastUpdated: `${todayDisplayIst()}, 09:00 IST`,
+      lopDaysByEmployee: {},
+    };
+  }, [data.payrollByTenant, isDemoPreview, tenantId]);
+  const payrollInputsEditable = isDemoPreview && isPayrollInputsEditable(payrollRun.stage);
+  const payrollImmutable = !isDemoPreview || isPayrollImmutable(payrollRun.stage);
+  const canReopenPayroll = isDemoPreview && canReopenPayrollToDraft(payrollRun.stage, canMakePayroll);
 
   const canViewCompensation = useCallback(
     (employeeId: string) => {
@@ -437,8 +532,15 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
       taxRegime: TaxRegime;
       shift: Employee['shift'];
     }) => {
+      if (!canRunDemoMutation(sessionMode)) {
+        pushToast(
+          'Live HR data not yet connected',
+          'Employee onboarding will be enabled once Firestore People collections are migrated.'
+        );
+        return;
+      }
       if (!canManagePeople) {
-        pushToast('Permission required', 'Only HR Admin or Super Admin can onboard employees.');
+        pushToast('Permission required', 'Only HR Admin or Tenant Super Admin can onboard employees.');
         return;
       }
 
@@ -505,7 +607,7 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
         audience: ['ADMIN_HR'],
       };
 
-      commitData({
+      commitDemoData({
         ...latest,
         employees: [newEmp, ...latest.employees],
         attendance: deduplicateAttendance([newAtt, ...latest.attendance]),
@@ -513,37 +615,37 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
       });
       pushToast(`${newEmp.name} added to directory`, `${newEmp.code} · ${entity.code}`);
     },
-    [canManagePeople, commitData, pushToast, tenantEntities, tenantId]
+    [canManagePeople, commitDemoData, pushToast, sessionMode, tenantEntities, tenantId]
   );
 
   const toggleEmployeeTaxRegime = useCallback(
     (employeeId: string) =>
-      runTransition((latest) => toggleEmployeeTaxRegimeTransition(latest, persona, employeeId)),
-    [persona, runTransition]
+      runDemoTransition((latest) => toggleEmployeeTaxRegimeTransition(latest, persona, employeeId)),
+    [persona, runDemoTransition]
   );
 
   const clockToggleSelf = useCallback(
     () =>
-      runTransition((latest) =>
+      runDemoTransition((latest) =>
         clockToggleSelfTransition(latest, persona, todayIsoIst(), nowIstTime())
       ),
-    [persona, runTransition]
+    [persona, runDemoTransition]
   );
 
   const submitRegularization = useCallback(
     (input: RegularizationInput) =>
-      runTransition((latest) =>
+      runDemoTransition((latest) =>
         submitRegularizationTransition(latest, persona, input, todayIsoIst())
       ),
-    [persona, runTransition]
+    [persona, runDemoTransition]
   );
 
   const decideRegularization = useCallback(
     (attendanceId: string, decision: 'APPROVED' | 'REJECTED') =>
-      runTransition((latest) =>
+      runDemoTransition((latest) =>
         decideRegularizationTransition(latest, persona, attendanceId, decision)
       ),
-    [persona, runTransition]
+    [persona, runDemoTransition]
   );
 
   const applyLeave = useCallback(
@@ -555,56 +657,75 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
       days: number;
       reason: string;
     }) =>
-      runTransition((latest) => applyLeaveTransition(latest, persona, input, todayIsoIst())),
-    [persona, runTransition]
+      runDemoTransition((latest) => applyLeaveTransition(latest, persona, input, todayIsoIst())),
+    [persona, runDemoTransition]
   );
 
   const decideLeave = useCallback(
     (leaveId: string, decision: 'APPROVED' | 'REJECTED') =>
-      runTransition((latest) => decideLeaveTransition(latest, persona, leaveId, decision)),
-    [persona, runTransition]
+      runDemoTransition((latest) => decideLeaveTransition(latest, persona, leaveId, decision)),
+    [persona, runDemoTransition]
   );
 
   const advancePayrollStage = useCallback(
     (nextStage: PayrollStage) =>
-      runTransition((latest) =>
+      runDemoTransition((latest) =>
         advancePayrollStageTransition(latest, persona, nextStage, nowIstStamp())
       ),
-    [persona, runTransition]
+    [persona, runDemoTransition]
   );
 
   const setEmployeeLop = useCallback(
     (employeeId: string, lopDays: number) => {
+      if (!canRunDemoMutation(sessionMode)) {
+        const blocked: DomainTransitionResult = {
+          state: dataRef.current,
+          ok: false,
+          title: 'Live HR data not yet connected',
+          detail: 'Local payroll edits are disabled during Live Firebase Authentication.',
+        };
+        pushToast(blocked.title, blocked.detail);
+        return blocked;
+      }
       const res = setEmployeeLopTransition(dataRef.current, persona, employeeId, lopDays);
       if (res.ok) {
-        commitData(res.state);
+        commitDemoData(res.state);
       } else if (res.title) {
         pushToast(res.title, res.detail);
       }
       return res;
     },
-    [commitData, persona, pushToast]
+    [commitDemoData, persona, pushToast, sessionMode]
   );
 
   const markNotificationRead = useCallback(
     (id: string) => {
-      commitData(markNotificationReadTransition(dataRef.current, persona, id));
+      if (!canRunDemoMutation(sessionMode)) return;
+      commitDemoData(markNotificationReadTransition(dataRef.current, persona, id));
     },
-    [commitData, persona]
+    [commitDemoData, persona, sessionMode]
   );
 
   const markAllNotificationsRead = useCallback(() => {
-    commitData(markAllNotificationsReadTransition(dataRef.current, persona));
-  }, [commitData, persona]);
+    if (!canRunDemoMutation(sessionMode)) return;
+    commitDemoData(markAllNotificationsReadTransition(dataRef.current, persona));
+  }, [commitDemoData, persona, sessionMode]);
 
   const resetDemoData = useCallback(() => {
-    localStorage.removeItem(STORAGE_KEY);
-    commitData(createInitialSeedData());
+    if (!canRunDemoMutation(sessionMode)) {
+      pushToast(
+        'Demo reset unavailable',
+        'Demo reset is strictly disabled in Live Authenticated mode.'
+      );
+      return;
+    }
+    localStorage.removeItem(DEMO_DATA_STORAGE_KEY);
+    commitDemoData(createInitialSeedData());
     pushToast(
       'Demo data restored',
       `Seeded Meridian Cloud & Apex FinTech records refreshed for ${currentMonthLabelIst()}.`
     );
-  }, [commitData, pushToast]);
+  }, [commitDemoData, pushToast, sessionMode]);
 
   return {
     view,

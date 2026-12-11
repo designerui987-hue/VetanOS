@@ -6,6 +6,7 @@
 import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { LandingPage } from './components/LandingPage';
+import { LiveWorkspacePlaceholder } from './components/LiveWorkspacePlaceholder';
 import { LoginView } from './components/LoginView';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import { AttendanceModule } from './components/modules/AttendanceModule';
@@ -168,11 +169,20 @@ function VetanOSAppContent() {
       onSignOut={() => void handleSignOut()}
       onExitDemo={handleExitDemo}
     >
-      {store.activeModule === 'dashboard' && <DashboardModule store={store} />}
-      {store.activeModule === 'people' && <PeopleModule store={store} />}
-      {store.activeModule === 'attendance' && <AttendanceModule store={store} />}
-      {store.activeModule === 'leave' && <LeaveModule store={store} />}
-      {store.activeModule === 'payroll' && <PayrollModule store={store} />}
+      {auth.access.mode === 'live' && auth.userProfile ? (
+        <LiveWorkspacePlaceholder
+          activeModule={store.activeModule}
+          userProfile={auth.userProfile}
+        />
+      ) : (
+        <>
+          {store.activeModule === 'dashboard' && <DashboardModule store={store} />}
+          {store.activeModule === 'people' && <PeopleModule store={store} />}
+          {store.activeModule === 'attendance' && <AttendanceModule store={store} />}
+          {store.activeModule === 'leave' && <LeaveModule store={store} />}
+          {store.activeModule === 'payroll' && <PayrollModule store={store} />}
+        </>
+      )}
     </WorkspaceShell>
   );
 }

@@ -22,11 +22,20 @@ jobs:
         with:
           node-version: 22
 
+      - name: Set up Java 21 for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
       - name: Install dependencies
         run: npm install
 
-      - name: Run automated tests
+      - name: Run automated unit and regression tests
         run: npm test
+
+      - name: Run Firestore Security Rules Emulator tests
+        run: npx --yes firebase-tools emulators:exec --only firestore --project demo-vetanos-rules "npm run test:rules"
 
       - name: Run TypeScript type check
         run: npm run lint

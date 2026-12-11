@@ -1,0 +1,497 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import {
+  RulesTestEnvironment,
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import firebase from 'firebase/compat/app';
+import 'firebase/compat/firestore';
+
+const PROJECT_ID = 'demo-vetanos-rules';
+const RULES_PATH = resolve(process.cwd(), 'firestore.rules');
+
+function parseEmulatorHost(): { host: string; port: number } {
+  const raw = process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080';
+  const lastColon = raw.lastIndexOf(':');
+  if (lastColon <= 0) {
+    return { host: '127.0.0.1', port: 8080 };
+  }
+  const host = raw.slice(0, lastColon);
+  const port = Number(raw.slice(lastColon + 1)) || 8080;
+  return { host, port };
+}
+
+function makeSeedProfile(overrides: {
+  uid: string;
+  email: string;
+  displayName: string;
+  tenantId: string;
+  employeeId: string;
+  role: string;
+  status: string;
+}) {
+  const now = firebase.firestore.Timestamp.fromDate(new Date('2026-12-11T09:00:00.000Z'));
+  return {
+    ...overrides,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+let testEnv: RulesTestEnvironment;
+
+describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
+  before(async () => {
+    const { host, port } = parseEmulatorHost();
+    testEnv = await initializeTestEnvironment({
+      projectId: PROJECT_ID,
+      firestore: {
+        host,
+        port,
+        rules: readFileSync(RULES_PATH, 'utf8'),
+      },
+    });
+  });
+
+  beforeEach(async () => {
+    await testEnv.clearFirestore();
+
+    // Seed baseline multi-tenant profiles directly bypassing rules
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await Promise.all([
+        db.collection('users').doc('uid-m-super').set(
+          makeSeedProfile({
+            uid: 'uid-m-super',
+            email: 'super@meridiancloud.in',
+            displayName: 'Aarav Kulkarni',
+            tenantId: 'meridian-cloud',
+            employeeId: 'emp-1',
+            role: 'SUPER_ADMIN',
+            status: 'ACTIVE',
+          })
+        ),
+        db.collection('users').doc('uid-m-hr').set(
+          makeSeedProfile({
+            uid: 'uid-m-hr',
+            email: 'hr@meridiancloud.in',
+            displayName: 'Meera Nair',
+            tenantId: 'meridian-cloud',
+            employeeId: 'emp-2',
+            role: 'HR_ADMIN',
+            status: 'ACTIVE',
+          })
+        ),
+        db.collection('users').doc('uid-m-emp').set(
+          makeSeedProfile({
+            uid: 'uid-m-emp',
+            email: 'vikram@meridiancloud.in',
+            displayName: 'Vikram Iyer',
+            tenantId: 'meridian-cloud',
+            employeeId: 'emp-5',
+            role: 'EMPLOYEE',
+            status: 'ACTIVE',
+          })
+        ),
+        db.collection('users').doc('uid-m-emp2').set(
+          makeSeedProfile({
+            uid: 'uid-m-emp2',
+            email: 'divya@meridiancloud.in',
+            displayName: 'Divya Menon',
+            tenantId: 'meridian-cloud',
+            employeeId: 'emp-6',
+            role: 'EMPLOYEE',
+            status: 'ACTIVE',
+          })
+        ),
+        db.collection('users').doc('uid-m-inactive').set(
+          makeSeedProfile({
+            uid: 'uid-m-inactive',
+            email: 'inactive@meridiancloud.in',
+            displayName: 'Inactive HR',
+            tenantId: 'meridian-cloud',
+            employeeId: 'emp-9',
+            role: 'HR_ADMIN',
+            status: 'INACTIVE',
+          })
+        ),
+        db.collection('users').doc('uid-a-admin').set(
+          makeSeedProfile({
+            uid: 'uid-a-admin',
+            email: 'admin@apexfintech.in',
+            displayName: 'Siddharth Rao',
+            tenantId: 'apex-fintech',
+            employeeId: 'emp-201',
+            role: 'TENANT_ADMIN',
+            status: 'ACTIVE',
+          })
+        ),
+        db.collection('employees').doc('emp-1').set({
+          tenantId: 'meridian-cloud',
+          name: 'Seeded Test Record',
+        }),
+        db.collection('payroll').doc('run-2026-12').set({
+          tenantId: 'meridian-cloud',
+          stage: 'DRAFT',
+        }),
+      ]);
+    });
+  });
+
+  after(async () => {
+    await testEnv.cleanup();
+  });
+
+  it('1. Denies unauthenticated users from reading, listing, or writing protected documents', async () => {
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    await assertFails(unauthDb.collection('users').doc('uid-m-emp').get());
+    await assertFails(
+      unauthDb.collection('users').where('tenantId', '==', 'meridian-cloud').get()
+    );
+    await assertFails(
+      unauthDb.collection('users').doc('uid-unauth').set({
+        uid: 'uid-unauth',
+        email: 'anon@meridiancloud.in',
+        displayName: 'Anon',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-99',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertFails(unauthDb.collection('employees').doc('emp-1').get());
+  });
+
+  it('2. Allows an authenticated user to read their own /users/{uid} profile', async () => {
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertSucceeds(empDb.collection('users').doc('uid-m-emp').get());
+
+    // Even an inactive user may read their own profile so the app can render the activation-pending screen
+    const inactiveDb = testEnv
+      .authenticatedContext('uid-m-inactive', {
+        email: 'inactive@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    await assertSucceeds(inactiveDb.collection('users').doc('uid-m-inactive').get());
+  });
+
+  it('3. Denies an employee from reading another user profile or listing /users', async () => {
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertFails(empDb.collection('users').doc('uid-m-emp2').get());
+    await assertFails(empDb.collection('users').doc('uid-m-hr').get());
+    await assertFails(
+      empDb.collection('users').where('tenantId', '==', 'meridian-cloud').get()
+    );
+  });
+
+  it('4. Allows active HR/Admin users to read and list profiles strictly within their own tenant', async () => {
+    const hrDb = testEnv
+      .authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertSucceeds(hrDb.collection('users').doc('uid-m-emp').get());
+    await assertSucceeds(
+      hrDb.collection('users').where('tenantId', '==', 'meridian-cloud').get()
+    );
+
+    // Inactive HR Admin must NOT have tenant read/list privileges
+    const inactiveHrDb = testEnv
+      .authenticatedContext('uid-m-inactive', {
+        email: 'inactive@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    await assertFails(inactiveHrDb.collection('users').doc('uid-m-emp').get());
+    await assertFails(
+      inactiveHrDb.collection('users').where('tenantId', '==', 'meridian-cloud').get()
+    );
+  });
+
+  it('5. Rejects cross-tenant reads, list queries, and writes for HR_ADMIN, TENANT_ADMIN, and SUPER_ADMIN', async () => {
+    const meridianHrDb = testEnv
+      .authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const meridianSuperDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const apexAdminDb = testEnv
+      .authenticatedContext('uid-a-admin', {
+        email: 'admin@apexfintech.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Cross-tenant get & list
+    await assertFails(meridianHrDb.collection('users').doc('uid-a-admin').get());
+    await assertFails(
+      meridianHrDb.collection('users').where('tenantId', '==', 'apex-fintech').get()
+    );
+    await assertFails(meridianSuperDb.collection('users').doc('uid-a-admin').get());
+    await assertFails(
+      meridianSuperDb.collection('users').where('tenantId', '==', 'apex-fintech').get()
+    );
+    await assertFails(apexAdminDb.collection('users').doc('uid-m-emp').get());
+
+    // Cross-tenant create
+    await assertFails(
+      meridianSuperDb.collection('users').doc('uid-a-new').set({
+        uid: 'uid-a-new',
+        email: 'new@apexfintech.in',
+        displayName: 'Cross Tenant User',
+        tenantId: 'apex-fintech',
+        employeeId: 'emp-299',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Cross-tenant update
+    await assertFails(
+      meridianSuperDb.collection('users').doc('uid-a-admin').update({
+        displayName: 'Hijacked',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+  });
+
+  it('6. Prevents employees from changing role, status, tenantId, employeeId, email, or createdAt (displayName only allowed)', async () => {
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Allowed: self displayName + server updatedAt
+    await assertSucceeds(
+      empDb.collection('users').doc('uid-m-emp').update({
+        displayName: 'Vikram K. Iyer',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: role escalation
+    await assertFails(
+      empDb.collection('users').doc('uid-m-emp').update({
+        role: 'HR_ADMIN',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: status mutation
+    await assertFails(
+      empDb.collection('users').doc('uid-m-emp').update({
+        status: 'SUSPENDED',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: tenantId mutation
+    await assertFails(
+      empDb.collection('users').doc('uid-m-emp').update({
+        tenantId: 'apex-fintech',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: employeeId mutation
+    await assertFails(
+      empDb.collection('users').doc('uid-m-emp').update({
+        employeeId: 'emp-1',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: plain ISO string for updatedAt instead of serverTimestamp()
+    await assertFails(
+      empDb.collection('users').doc('uid-m-emp').update({
+        displayName: 'Vikram ISO Test',
+        updatedAt: '2026-12-11T10:00:00Z',
+      })
+    );
+  });
+
+  it('7. Enforces SUPER_ADMIN provisioning guard, denies self-registration, and requires server timestamps', async () => {
+    const hrDb = testEnv
+      .authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const superDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    // Allowed: HR_ADMIN creates standard EMPLOYEE in same tenant with serverTimestamp()
+    await assertSucceeds(
+      hrDb.collection('users').doc('uid-m-new-emp').set({
+        uid: 'uid-m-new-emp',
+        email: 'neha@meridiancloud.in',
+        displayName: 'Neha Deshmukh',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-50',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: HR_ADMIN cannot create a SUPER_ADMIN profile
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-rogue-super').set({
+        uid: 'uid-m-rogue-super',
+        email: 'rogue@meridiancloud.in',
+        displayName: 'Rogue Admin',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-51',
+        role: 'SUPER_ADMIN',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: HR_ADMIN cannot elevate an existing employee to SUPER_ADMIN
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-emp').update({
+        role: 'SUPER_ADMIN',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Allowed: Same-tenant SUPER_ADMIN may provision another same-tenant SUPER_ADMIN
+    await assertSucceeds(
+      superDb.collection('users').doc('uid-m-super-2').set({
+        uid: 'uid-m-super-2',
+        email: 'super2@meridiancloud.in',
+        displayName: 'Rohan Kulkarni',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-52',
+        role: 'SUPER_ADMIN',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // Denied: Plain ISO string timestamps rejected on create
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-iso-fail').set({
+        uid: 'uid-m-iso-fail',
+        email: 'iso@meridiancloud.in',
+        displayName: 'ISO String User',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-53',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: '2026-12-11T09:00:00Z',
+        updatedAt: '2026-12-11T09:00:00Z',
+      })
+    );
+
+    // Denied: Public self-registration by an unprovisioned user
+    const newcomerDb = testEnv
+      .authenticatedContext('uid-self-reg', {
+        email: 'newcomer@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    await assertFails(
+      newcomerDb.collection('users').doc('uid-self-reg').set({
+        uid: 'uid-self-reg',
+        email: 'newcomer@meridiancloud.in',
+        displayName: 'Self Reg',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-999',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+  });
+
+  it('8. Denies client-side deletion of user profiles for all roles', async () => {
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const hrDb = testEnv
+      .authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const superDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    await assertFails(empDb.collection('users').doc('uid-m-emp').delete());
+    await assertFails(hrDb.collection('users').doc('uid-m-emp').delete());
+    await assertFails(superDb.collection('users').doc('uid-m-emp').delete());
+  });
+
+  it('9. Keeps all unimplemented HRMS business collections strictly denied even for SUPER_ADMIN', async () => {
+    const superDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    const deniedPaths = [
+      'tenants/meridian-cloud',
+      'tenants/meridian-cloud/settings/default',
+      'employees/emp-1',
+      'attendance/att-1',
+      'leaves/lv-1',
+      'payroll/run-2026-12',
+      'compensation/comp-1',
+      'arbitraryCollection/doc-1',
+    ];
+
+    for (const path of deniedPaths) {
+      await assertFails(superDb.doc(path).get());
+      await assertFails(superDb.doc(path).set({ tenantId: 'meridian-cloud', test: true }));
+    }
+  });
+});

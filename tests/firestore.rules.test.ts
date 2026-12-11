@@ -74,6 +74,17 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
             status: 'ACTIVE',
           })
         ),
+        db.collection('users').doc('uid-m-tadmin').set(
+          makeSeedProfile({
+            uid: 'uid-m-tadmin',
+            email: 'tadmin@meridiancloud.in',
+            displayName: 'Kavita Deshpande',
+            tenantId: 'meridian-cloud',
+            employeeId: 'emp-10',
+            role: 'TENANT_ADMIN',
+            status: 'ACTIVE',
+          })
+        ),
         db.collection('users').doc('uid-m-hr').set(
           makeSeedProfile({
             uid: 'uid-m-hr',
@@ -81,6 +92,17 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
             displayName: 'Meera Nair',
             tenantId: 'meridian-cloud',
             employeeId: 'emp-2',
+            role: 'HR_ADMIN',
+            status: 'ACTIVE',
+          })
+        ),
+        db.collection('users').doc('uid-m-hr2').set(
+          makeSeedProfile({
+            uid: 'uid-m-hr2',
+            email: 'hr2@meridiancloud.in',
+            displayName: 'Pooja Verma',
+            tenantId: 'meridian-cloud',
+            employeeId: 'emp-11',
             role: 'HR_ADMIN',
             status: 'ACTIVE',
           })
@@ -493,5 +515,119 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       await assertFails(superDb.doc(path).get());
       await assertFails(superDb.doc(path).set({ tenantId: 'meridian-cloud', test: true }));
     }
+  });
+
+  it('10. Enforces strict Task 03.2 role hierarchy for HR_ADMIN and TENANT_ADMIN on create and update', async () => {
+    const hrDb = testEnv
+      .authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const tAdminDb = testEnv
+      .authenticatedContext('uid-m-tadmin', {
+        email: 'tadmin@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    // HR_ADMIN can create MANAGER / PAYROLL_ADMIN / PAYROLL_REVIEWER / EMPLOYEE in same tenant
+    await assertSucceeds(
+      hrDb.collection('users').doc('uid-m-new-mgr').set({
+        uid: 'uid-m-new-mgr',
+        email: 'mgr@meridiancloud.in',
+        displayName: 'Arjun Mehta',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-60',
+        role: 'MANAGER',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // HR_ADMIN DENIED creating HR_ADMIN or TENANT_ADMIN
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-bad-hr').set({
+        uid: 'uid-m-bad-hr',
+        email: 'badhr@meridiancloud.in',
+        displayName: 'Escalated HR',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-61',
+        role: 'HR_ADMIN',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-bad-tadmin').set({
+        uid: 'uid-m-bad-tadmin',
+        email: 'badtadmin@meridiancloud.in',
+        displayName: 'Escalated Tenant Admin',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-62',
+        role: 'TENANT_ADMIN',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // HR_ADMIN DENIED modifying another HR_ADMIN, TENANT_ADMIN, or SUPER_ADMIN
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-hr2').update({
+        status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-tadmin').update({
+        status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // TENANT_ADMIN ALLOWED creating HR_ADMIN and deactivating an HR_ADMIN in same tenant
+    await assertSucceeds(
+      tAdminDb.collection('users').doc('uid-m-new-hr').set({
+        uid: 'uid-m-new-hr',
+        email: 'newhr@meridiancloud.in',
+        displayName: 'Sanya Kapoor',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-63',
+        role: 'HR_ADMIN',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      tAdminDb.collection('users').doc('uid-m-hr2').update({
+        status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // TENANT_ADMIN DENIED creating TENANT_ADMIN or SUPER_ADMIN or modifying SUPER_ADMIN
+    await assertFails(
+      tAdminDb.collection('users').doc('uid-m-tadmin-2').set({
+        uid: 'uid-m-tadmin-2',
+        email: 'tadmin2@meridiancloud.in',
+        displayName: 'Peer Tenant Admin',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-64',
+        role: 'TENANT_ADMIN',
+        status: 'ACTIVE',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertFails(
+      tAdminDb.collection('users').doc('uid-m-super').update({
+        status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
   });
 });

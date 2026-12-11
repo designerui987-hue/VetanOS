@@ -17,10 +17,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Set up Java 21 for Firestore Emulator
         uses: actions/setup-java@v4
@@ -28,10 +28,18 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Install dependencies
-        run: npm install
+      - name: Install web application dependencies (locked)
+        run: npm ci
 
-      - name: Run automated unit and regression tests
+      - name: Install Cloud Functions dependencies (locked)
+        run: npm --prefix functions ci
+
+      - name: Type-check and build Cloud Functions
+        run: |
+          npm run lint:functions
+          npm run build:functions
+
+      - name: Run automated unit, auth, and provisioning tests
         run: npm test
 
       - name: Run Firestore Security Rules Emulator tests

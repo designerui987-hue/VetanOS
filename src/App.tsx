@@ -102,6 +102,7 @@ function VetanOSAppContent() {
 
   const handleEnterDemoPreview = (personaId: string) => {
     const resolvedId = auth.enterDemoPreview(personaId);
+    if (!resolvedId) return;
     store.signInAs(resolvedId, store.activeModule || 'dashboard');
   };
 

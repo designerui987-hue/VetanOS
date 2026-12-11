@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/hrmsDomain.test.ts tests/authFoundation.test.ts",
+    "lint:functions": "npm --prefix functions run lint",
+    "build:functions": "npm --prefix functions run build",
+    "test": "tsx --test tests/hrmsDomain.test.ts tests/authFoundation.test.ts tests/provisioningFunction.test.ts",
     "test:rules": "tsx --test tests/firestore.rules.test.ts",
     "test:rules:emulator": "firebase emulators:exec --only firestore --project demo-vetanos-rules \"npm run test:rules\""
   },

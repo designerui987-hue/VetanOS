@@ -5,7 +5,12 @@ import {
   ProfileRequestCoordinator,
   resolveWorkspaceAccess,
 } from '../src/context/AuthContext';
-import { AuthUserSummary } from '../src/services/authService';
+import {
+  AuthUserSummary,
+  PASSWORD_RESET_NEUTRAL_MESSAGE,
+  executePasswordReset,
+  formatAuthError,
+} from '../src/services/authService';
 import {
   ROLE_LABELS,
   SUPPORTED_ROLES,
@@ -466,3 +471,117 @@ test('10. Session restoration loading state and clean sign-out transition', () =
   assert.equal(signedOut.mode, 'live');
   assert.equal(signedOut.liveStatus, 'unauthenticated');
 });
+
+test('11. Email/Password error formatting returns safe, non-enumerating messages', () => {
+  const invalidCred = formatAuthError({ code: 'auth/invalid-credential' });
+  const wrongPass = formatAuthError({ code: 'auth/wrong-password' });
+  const notFound = formatAuthError({ code: 'auth/user-not-found' });
+  const invalidEmail = formatAuthError({ code: 'auth/invalid-email' });
+
+  // All credential failures produce the exact same generic message (no email enumeration)
+  assert.equal(invalidCred, wrongPass);
+  assert.equal(invalidCred, notFound);
+  assert.equal(invalidCred, invalidEmail);
+  assert.doesNotMatch(invalidCred, /not found|does not exist|unregistered/i);
+
+  assert.match(formatAuthError({ code: 'auth/user-disabled' }), /disabled/i);
+  assert.match(formatAuthError({ code: 'auth/network-request-failed' }), /network error/i);
+  assert.match(formatAuthError({ code: 'auth/operation-not-allowed' }), /Email\/Password/i);
+  assert.match(formatAuthError({ code: 'auth/requires-recent-login' }), /current password/i);
+});
+
+test('12. Password reset handling never exposes whether an email address is registered', async () => {
+  // Known account succeeds with neutral confirmation
+  let sentTo: string | null = null;
+  const okRes = await executePasswordReset('  ananya.sharma@meridiancloud.in ', async (email) => {
+    sentTo = email;
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.message, PASSWORD_RESET_NEUTRAL_MESSAGE);
+  assert.equal(sentTo, 'ananya.sharma@meridiancloud.in');
+
+  // Unknown account (auth/user-not-found) returns the EXACT same neutral confirmation
+  const unknownRes = await executePasswordReset('nobody@meridiancloud.in', async () => {
+    throw { code: 'auth/user-not-found' };
+  });
+  assert.equal(unknownRes.ok, true);
+  assert.equal(unknownRes.message, PASSWORD_RESET_NEUTRAL_MESSAGE);
+
+  // Invalid email format fails client-side before sending
+  let calledOnInvalid = false;
+  const badFormat = await executePasswordReset('not-an-email', async () => {
+    calledOnInvalid = true;
+  });
+  assert.equal(badFormat.ok, false);
+  assert.equal(calledOnInvalid, false);
+
+  // Genuine network error is reported safely
+  const netErr = await executePasswordReset('ananya.sharma@meridiancloud.in', async () => {
+    throw { code: 'auth/network-request-failed' };
+  });
+  assert.equal(netErr.ok, false);
+  assert.match(netErr.message, /network error/i);
+});
+
+test('13. Unverified email blocks live workspace entry even when Firestore profile is ACTIVE', () => {
+  const unverifiedUser: AuthUserSummary = {
+    ...SAMPLE_FIREBASE_USER,
+    emailVerified: false,
+  };
+  const activeProfile = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile(),
+    SAMPLE_FIREBASE_USER.email
+  );
+  assert.equal(activeProfile.status, 'ACTIVE');
+
+  const blocked = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: unverifiedUser,
+    profileResult: activeProfile,
+    authError: null,
+  });
+  assert.equal(blocked.canEnterWorkspace, false);
+  assert.equal(blocked.mode, 'live');
+  assert.equal(blocked.liveStatus, 'email_unverified');
+  assert.match(blocked.denialTitle ?? '', /Email Verification Required/i);
+
+  // Once emailVerified becomes true, live workspace access is granted
+  const verified = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: { ...unverifiedUser, emailVerified: true },
+    profileResult: activeProfile,
+    authError: null,
+  });
+  assert.equal(verified.canEnterWorkspace, true);
+  assert.equal(verified.liveStatus, 'authenticated_active');
+});
+
+test('14. Demo Preview is strictly blocked while authReady is false and only opens when authReady && !firebaseUser', () => {
+  // Even if demoPreviewEnabled is true, while authReady is false, app MUST stay in loading state
+  const stillBooting = resolveWorkspaceAccess({
+    demoPreviewEnabled: true,
+    authReady: false,
+    firebaseUser: null,
+    profileResult: null,
+    authError: null,
+  });
+  assert.equal(stillBooting.canEnterWorkspace, false);
+  assert.equal(stillBooting.mode, 'live');
+  assert.equal(stillBooting.liveStatus, 'loading');
+
+  // Once authReady is true and firebaseUser is null, Demo Preview is permitted
+  const demoAllowed = resolveWorkspaceAccess({
+    demoPreviewEnabled: true,
+    authReady: true,
+    firebaseUser: null,
+    profileResult: null,
+    authError: null,
+  });
+  assert.equal(demoAllowed.canEnterWorkspace, true);
+  assert.equal(demoAllowed.mode, 'demo_preview');
+  assert.equal(demoAllowed.liveStatus, 'unauthenticated');
+});
+

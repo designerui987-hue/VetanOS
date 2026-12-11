@@ -1,4 +1,14 @@
-import { doc, getDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { LEGAL_ENTITIES, Persona, RoleCode, TenantId } from '../data/vetanosSeed';
 import { OperationType, getFirebaseDb, handleFirestoreError } from '../lib/firebase';
 
@@ -176,7 +186,7 @@ export function validateAndResolveUserProfile(
         profile: null,
         title: 'Identity Email Mismatch',
         message:
-          'Your provisioned VetanOS profile email does not match your signed-in Google account email. Contact your HR administrator.',
+          'Your provisioned VetanOS profile email does not match your signed-in company email address. Contact your HR administrator.',
       };
     }
   }
@@ -261,6 +271,52 @@ export async function fetchUserProfile(
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Lists provisioned user profiles strictly scoped to the caller's tenant.
+ * Permitted only for ACTIVE SUPER_ADMIN, TENANT_ADMIN, and HR_ADMIN via firestore.rules.
+ */
+export async function listTenantUserProfiles(tenantId: string): Promise<UserProfile[]> {
+  const path = 'users';
+  try {
+    const q = query(
+      collection(getFirebaseDb(), 'users'),
+      where('tenantId', '==', tenantId),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    const profiles: UserProfile[] = [];
+    for (const d of snap.docs) {
+      const parsed = validateAndResolveUserProfile(d.id, d.data() as Record<string, unknown>);
+      if (parsed.profile) {
+        profiles.push(parsed.profile);
+      }
+    }
+    return profiles.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Updates a same-tenant user's activation status (ACTIVE / INACTIVE / SUSPENDED)
+ * using Firestore serverTimestamp() for updatedAt.
+ * Server-side authorization and role-hierarchy checks are enforced by firestore.rules.
+ */
+export async function updateTenantUserStatus(
+  targetUid: string,
+  nextStatus: UserAccountStatus
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(getFirebaseDb(), 'users', targetUid), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

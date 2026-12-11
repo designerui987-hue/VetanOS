@@ -76,12 +76,33 @@ service cloud.firestore {
         && callerProfile().tenantId == tenantId;
     }
 
-    // All roles (including SUPER_ADMIN / Tenant Super Admin) are strictly tenant-scoped
-    // in Phase 1; cross-tenant access is rejected unless a trusted platform-wide claim model
-    // is explicitly introduced in a future phase.
+    // All roles (including SUPER_ADMIN / Tenant Super Admin) are strictly tenant-scoped.
+    // Cross-tenant access is always rejected.
     function isTenantHrOrAdmin(tenantId) {
       return isSameTenant(tenantId)
         && callerProfile().role in ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'];
+    }
+
+    // Strict role assignment hierarchy:
+    // - SUPER_ADMIN: may assign/manage any supported role within its own tenant.
+    // - TENANT_ADMIN: may assign/manage HR_ADMIN, MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
+    // - HR_ADMIN: may assign/manage MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
+    // - All other roles: cannot provision or manage accounts.
+    function canAssignRole(callerRole, targetRole) {
+      return (callerRole == 'SUPER_ADMIN' && isValidRole(targetRole))
+        || (callerRole == 'TENANT_ADMIN' && targetRole in [
+          'HR_ADMIN',
+          'MANAGER',
+          'PAYROLL_ADMIN',
+          'PAYROLL_REVIEWER',
+          'EMPLOYEE'
+        ])
+        || (callerRole == 'HR_ADMIN' && targetRole in [
+          'MANAGER',
+          'PAYROLL_ADMIN',
+          'PAYROLL_REVIEWER',
+          'EMPLOYEE'
+        ]);
     }
 
     function isValidUserProfile(data, uid) {
@@ -129,7 +150,8 @@ service cloud.firestore {
     // Maps Firebase Auth UID -> tenantId, employeeId, role, status.
     // - No public self-registration.
     // - No self-escalation of role, tenantId, employeeId, or status.
-    // - Strictly tenant-isolated; employees can only read their own profile.
+    // - Strict tenant isolation and role assignment hierarchy.
+    // - Never stores plaintext passwords (hasOnly enforces exact schema keys).
     // =========================================================================
     match /users/{uid} {
       // Single-document read:
@@ -150,9 +172,8 @@ service cloud.firestore {
 
       // Create:
       // Public self-registration is strictly denied (uid != request.auth.uid).
-      // Only an active, email-verified tenant HR/Admin may provision another user in their own tenant.
-      // Only SUPER_ADMIN may provision another SUPER_ADMIN.
-      // Initial bootstrap user must be provisioned via Firebase Console or trusted Admin tooling.
+      // Only an active, email-verified tenant HR/Admin may create another user profile
+      // within their own tenant and strictly within their authorized role hierarchy.
       allow create: if isVerifiedUser()
         && isValidId(uid)
         && uid != request.auth.uid
@@ -160,15 +181,13 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && isTenantHrOrAdmin(request.resource.data.tenantId)
-        && (
-          callerProfile().role == 'SUPER_ADMIN'
-          || request.resource.data.role != 'SUPER_ADMIN'
-        );
+        && canAssignRole(callerProfile().role, request.resource.data.role);
 
       // Update:
       // Validation blueprint wraps every update; uid, email, tenantId, and createdAt are immutable.
       // Action 1: Active user updating ONLY their own displayName (never role/tenantId/employeeId/status).
-      // Action 2: Active tenant HR/Admin updating another same-tenant user's editable provisioning fields.
+      // Action 2: Active tenant HR/Admin updating another same-tenant user strictly within their
+      //           authorized role hierarchy (both existing target role and requested new role).
       allow update: if isVerifiedUser()
         && isValidId(uid)
         && isValidUserProfile(request.resource.data, uid)
@@ -193,13 +212,8 @@ service cloud.firestore {
               'status',
               'updatedAt'
             ])
-            && (
-              callerProfile().role == 'SUPER_ADMIN'
-              || (
-                resource.data.role != 'SUPER_ADMIN'
-                && request.resource.data.role != 'SUPER_ADMIN'
-              )
-            )
+            && canAssignRole(callerProfile().role, resource.data.role)
+            && canAssignRole(callerProfile().role, request.resource.data.role)
           )
         );
 
@@ -209,7 +223,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // FUTURE BUSINESS COLLECTIONS — EXPLICITLY DENIED IN TASK 03 PHASE 1
+    // FUTURE BUSINESS COLLECTIONS — EXPLICITLY DENIED IN PHASE 1
     // Employees, Attendance, Leave, Payroll, and Compensation collections remain
     // closed until Phase 2+ collection schemas and field-level rules are audited.
     // =========================================================================

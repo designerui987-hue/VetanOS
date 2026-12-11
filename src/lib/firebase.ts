@@ -1,6 +1,7 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
-import { Auth, GoogleAuthProvider, getAuth } from 'firebase/auth';
+import { Auth, getAuth } from 'firebase/auth';
 import { Firestore, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { Functions, getFunctions } from 'firebase/functions';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export enum OperationType {
@@ -32,6 +33,7 @@ export interface FirestoreErrorInfo {
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
+let cachedFunctions: Functions | null = null;
 let connectionTested = false;
 
 export function getFirebaseApp(): FirebaseApp {
@@ -56,8 +58,12 @@ export function getFirebaseDb(): Firestore {
   return cachedDb;
 }
 
-export const googleAuthProvider = new GoogleAuthProvider();
-googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+export function getFirebaseFunctions(): Functions {
+  if (!cachedFunctions) {
+    cachedFunctions = getFunctions(getFirebaseApp(), 'us-central1');
+  }
+  return cachedFunctions;
+}
 
 export function handleFirestoreError(
   error: unknown,

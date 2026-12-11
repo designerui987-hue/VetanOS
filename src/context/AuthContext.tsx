@@ -3,8 +3,13 @@ import { PERSONAS, Persona } from '../data/vetanosSeed';
 import { testFirestoreConnection } from '../lib/firebase';
 import {
   AuthUserSummary,
+  PasswordResetResult,
+  changeCurrentUserPassword,
   formatAuthError,
-  signInWithGoogle,
+  reloadCurrentAuthUser,
+  requestPasswordReset,
+  sendVerificationEmailToCurrentUser,
+  signInWithEmail,
   signOutUser,
   subscribeToAuthChanges,
 } from '../services/authService';
@@ -21,6 +26,7 @@ export type SessionMode = 'live' | 'demo_preview';
 export type LiveAuthStatus =
   | 'loading'
   | 'unauthenticated'
+  | 'email_unverified'
   | 'authenticated_active'
   | 'access_denied'
   | 'auth_error';
@@ -42,29 +48,18 @@ export class ProfileRequestCoordinator {
   private activeUid: string | null = null;
   private disposed = false;
 
-  /**
-   * Immediately binds the coordinator to a new identity (or null on sign-out)
-   * and invalidates every prior in-flight request.
-   */
   setActiveUser(uid: string | null): number {
     this.activeUid = uid;
     this.requestCounter += 1;
     return this.requestCounter;
   }
 
-  /**
-   * Starts a new request token for the specified UID, invalidating earlier requests.
-   */
   beginRequest(uid: string): { requestId: number; uid: string } {
     this.activeUid = uid;
     this.requestCounter += 1;
     return { requestId: this.requestCounter, uid };
   }
 
-  /**
-   * Returns true ONLY if the response belongs to the latest non-disposed request
-   * for the currently active Firebase UID.
-   */
   isCurrent(token: { requestId: number; uid: string }): boolean {
     return !this.disposed && token.requestId === this.requestCounter && token.uid === this.activeUid;
   }
@@ -79,10 +74,11 @@ export class ProfileRequestCoordinator {
 /**
  * Pure access-gate resolver used by both AuthContext and automated regression tests.
  * Guarantees:
- * - Demo Preview is strictly explicit and never overrides an authenticated Firebase user.
- * - Normal mode requires Firebase Auth AND a validated ACTIVE Firestore profile whose
- *   UID matches `firebaseUser.uid` and whose normalized email matches `firebaseUser.email`
- *   whenever an authenticated email is present.
+ * - Demo Preview is blocked until Firebase auth restoration finishes (`authReady === true`)
+ *   and confirms there is NO signed-in Firebase user (`firebaseUser === null`).
+ * - Normal mode requires Firebase Auth, verified email (`emailVerified === true`),
+ *   AND a validated ACTIVE Firestore profile whose UID matches `firebaseUser.uid`
+ *   and whose normalized email matches `firebaseUser.email`.
  */
 export function resolveWorkspaceAccess(params: {
   demoPreviewEnabled: boolean;
@@ -93,18 +89,7 @@ export function resolveWorkspaceAccess(params: {
 }): AccessDecision {
   const { demoPreviewEnabled, authReady, firebaseUser, profileResult, authError } = params;
 
-  // Demo Preview mode is strictly isolated from Firebase Auth and Firestore.
-  // If a real Firebase user is signed in, live identity always takes precedence.
-  if (demoPreviewEnabled && !firebaseUser) {
-    return {
-      canEnterWorkspace: true,
-      mode: 'demo_preview',
-      liveStatus: authReady ? 'unauthenticated' : 'loading',
-      denialTitle: null,
-      denialMessage: null,
-    };
-  }
-
+  // CRITICAL: Never enter Demo Preview or workspace before Firebase Auth restoration completes.
   if (!authReady) {
     return {
       canEnterWorkspace: false,
@@ -115,12 +100,24 @@ export function resolveWorkspaceAccess(params: {
     };
   }
 
+  // Demo Preview mode is strictly isolated from Firebase Auth and Firestore,
+  // and is ONLY permitted once authReady === true confirms no signed-in Firebase user.
+  if (demoPreviewEnabled && !firebaseUser) {
+    return {
+      canEnterWorkspace: true,
+      mode: 'demo_preview',
+      liveStatus: 'unauthenticated',
+      denialTitle: null,
+      denialMessage: null,
+    };
+  }
+
   if (authError && !firebaseUser) {
     return {
       canEnterWorkspace: false,
       mode: 'live',
       liveStatus: 'auth_error',
-      denialTitle: 'Authentication Error',
+      denialTitle: 'Sign-In Error',
       denialMessage: authError,
     };
   }
@@ -132,6 +129,18 @@ export function resolveWorkspaceAccess(params: {
       liveStatus: 'unauthenticated',
       denialTitle: null,
       denialMessage: null,
+    };
+  }
+
+  // Email verification safeguard: block workspace entry until email is verified.
+  if (!firebaseUser.emailVerified) {
+    return {
+      canEnterWorkspace: false,
+      mode: 'live',
+      liveStatus: 'email_unverified',
+      denialTitle: 'Email Verification Required',
+      denialMessage:
+        'Please verify your company email address before accessing your VetanOS workspace. Check your inbox or request a new verification link below.',
     };
   }
 
@@ -177,7 +186,7 @@ export function resolveWorkspaceAccess(params: {
           liveStatus: 'access_denied',
           denialTitle: 'Identity Email Mismatch',
           denialMessage:
-            'Your provisioned VetanOS profile email does not match your signed-in Google account email. Contact your HR administrator.',
+            'Your provisioned VetanOS profile email does not match your signed-in company email address. Contact your HR administrator.',
         };
       }
     }
@@ -210,10 +219,14 @@ export interface AuthContextValue {
   authError: string | null;
   demoPreviewEnabled: boolean;
   access: AccessDecision;
-  loginWithGoogle: () => Promise<boolean>;
+  loginWithEmailPassword: (email: string, password: string) => Promise<boolean>;
+  sendPasswordReset: (email: string) => Promise<PasswordResetResult>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshVerificationStatus: () => Promise<boolean>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
-  enterDemoPreview: (personaId?: string) => string;
+  enterDemoPreview: (personaId?: string) => string | null;
   exitDemoPreview: () => void;
   clearAuthError: () => void;
 }
@@ -237,7 +250,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loadProfileForUser = useCallback(async (user: AuthUserSummary) => {
     const token = coordinatorRef.current.beginRequest(user.uid);
-    // Immediately clear prior profile & error state before awaiting Firestore
     setProfileResult(null);
     setAuthError(null);
     try {
@@ -265,7 +277,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     coordinatorRef.current = coordinator;
 
     const unsubscribe = subscribeToAuthChanges((user) => {
-      // Immediately clear previous profile & invalidate in-flight requests on any identity change
       coordinator.setActiveUser(user?.uid ?? null);
       setProfileResult(null);
       setAuthError(null);
@@ -278,7 +289,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       // Real Firebase authentication always exits Demo Preview so local demo state never overrides identity
       setDemoPreviewEnabled(false);
-      void loadProfileForUser(user);
+
+      // Only fetch Firestore profile once email is verified (or let unverified gate display first)
+      if (user.emailVerified) {
+        void loadProfileForUser(user);
+      }
     });
 
     return () => {
@@ -287,26 +302,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadProfileForUser]);
 
-  const loginWithGoogle = useCallback(async (): Promise<boolean> => {
-    setSigningIn(true);
-    setAuthError(null);
-    try {
-      const user = await signInWithGoogle();
-      setDemoPreviewEnabled(false);
-      setFirebaseUser(user);
-      setAuthReady(true);
-      await loadProfileForUser(user);
+  const loginWithEmailPassword = useCallback(
+    async (email: string, password: string): Promise<boolean> => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const user = await signInWithEmail(email, password);
+        setDemoPreviewEnabled(false);
+        setFirebaseUser(user);
+        setAuthReady(true);
+        if (user.emailVerified) {
+          await loadProfileForUser(user);
+        } else {
+          coordinatorRef.current.setActiveUser(user.uid);
+          setProfileResult(null);
+        }
+        return true;
+      } catch (error) {
+        setAuthError(formatAuthError(error));
+        return false;
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [loadProfileForUser]
+  );
+
+  const sendPasswordReset = useCallback(async (email: string): Promise<PasswordResetResult> => {
+    return requestPasswordReset(email);
+  }, []);
+
+  const resendVerificationEmail = useCallback(async () => {
+    await sendVerificationEmailToCurrentUser();
+  }, []);
+
+  const refreshVerificationStatus = useCallback(async (): Promise<boolean> => {
+    const refreshed = await reloadCurrentAuthUser();
+    if (!refreshed) return false;
+    setFirebaseUser(refreshed);
+    if (refreshed.emailVerified) {
+      await loadProfileForUser(refreshed);
       return true;
-    } catch (error) {
-      setAuthError(formatAuthError(error));
-      return false;
-    } finally {
-      setSigningIn(false);
     }
+    return false;
   }, [loadProfileForUser]);
 
+  const changePassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    await changeCurrentUserPassword(currentPassword, newPassword);
+  }, []);
+
   const logout = useCallback(async () => {
-    // Invalidate all in-flight profile fetches immediately before signing out
     coordinatorRef.current.setActiveUser(null);
     setAuthError(null);
     setDemoPreviewEnabled(false);
@@ -318,22 +363,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [firebaseUser]);
 
   const refreshProfile = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || !firebaseUser.emailVerified) return;
     await loadProfileForUser(firebaseUser);
   }, [firebaseUser, loadProfileForUser]);
 
   const enterDemoPreview = useCallback(
-    (personaId?: string): string => {
-      // Demo Preview cannot be entered while signed into a real Firebase account
-      if (firebaseUser) {
-        return PERSONAS[0].id;
+    (personaId?: string): string | null => {
+      // Strictly block Demo Preview until Firebase Auth restoration completes and confirms no user
+      if (!authReady || firebaseUser) {
+        return null;
       }
       setAuthError(null);
       setDemoPreviewEnabled(true);
       const valid = PERSONAS.find((p) => p.id === personaId) ?? PERSONAS[0];
       return valid.id;
     },
-    [firebaseUser]
+    [authReady, firebaseUser]
   );
 
   const exitDemoPreview = useCallback(() => {
@@ -377,7 +422,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       authError,
       demoPreviewEnabled: access.mode === 'demo_preview',
       access,
-      loginWithGoogle,
+      loginWithEmailPassword,
+      sendPasswordReset,
+      resendVerificationEmail,
+      refreshVerificationStatus,
+      changePassword,
       logout,
       refreshProfile,
       enterDemoPreview,
@@ -389,14 +438,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       authError,
       authReady,
       authenticatedPersona,
-      firebaseUser,
+      changePassword,
+      clearAuthError,
       enterDemoPreview,
       exitDemoPreview,
-      clearAuthError,
-      loginWithGoogle,
+      firebaseUser,
+      loginWithEmailPassword,
       logout,
       profileResult,
       refreshProfile,
+      refreshVerificationStatus,
+      resendVerificationEmail,
+      sendPasswordReset,
       signingIn,
       userProfile,
     ]

@@ -1,12 +1,18 @@
-import { Building2, Database, Lock, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import { Building2, Database, KeyRound, Lock, ShieldCheck, Users } from 'lucide-react';
+import { canProvisionAccounts } from '../services/provisioningPolicy';
 import { ROLE_LABELS, UserProfile } from '../services/userProfileService';
 import { WorkspaceModule } from '../state/useHrmsStore';
+import { AccountSecurityPanel } from './AccountSecurityPanel';
+import { HrAccountManagementPanel } from './HrAccountManagementPanel';
 import { PageHeader } from './ui';
 
 interface LiveWorkspacePlaceholderProps {
   activeModule: WorkspaceModule;
   userProfile: UserProfile;
 }
+
+type LiveTab = 'status' | 'accounts' | 'security';
 
 const MODULE_META: Record<
   WorkspaceModule,
@@ -62,8 +68,8 @@ const MIGRATION_ROADMAP: Array<{
 }> = [
   {
     moduleId: 'dashboard',
-    name: 'Identity & Tenant Authentication',
-    scope: 'Firebase Auth + Firestore /users/{uid}',
+    name: 'Identity, Email/Password Auth & HR Account Provisioning',
+    scope: 'Firebase Auth + Firestore /users/{uid} + Cloud Function',
     status: 'Connected',
   },
   {
@@ -96,7 +102,14 @@ export function LiveWorkspacePlaceholder({
   activeModule,
   userProfile,
 }: LiveWorkspacePlaceholderProps) {
+  const isHrAdmin = canProvisionAccounts(userProfile.role);
+  const [activeTab, setActiveTab] = useState<LiveTab>(
+    activeModule === 'people' && isHrAdmin ? 'accounts' : 'status'
+  );
   const meta = MODULE_META[activeModule];
+
+  // Ensure non-HR users can never stay on the accounts tab
+  const effectiveTab: LiveTab = activeTab === 'accounts' && !isHrAdmin ? 'status' : activeTab;
 
   return (
     <div className="space-y-6">
@@ -111,10 +124,10 @@ export function LiveWorkspacePlaceholder({
               Firebase Authentication Connected — Live HR Data Not Yet Connected
             </h2>
             <p className="text-[14px] text-[#4b5563] m-0 max-w-[74ch] leading-relaxed">
-              Your Google identity and provisioned Firestore profile are verified. To ensure sample
-              records are never mistaken for real company data, local Demo Preview datasets are
-              strictly isolated and disabled during live sessions. Employee, attendance, leave, and
-              payroll modules will be enabled progressively as their tenant-scoped Firestore
+              Your company email identity and provisioned Firestore profile are verified. To ensure
+              sample records are never mistaken for real company data, local Demo Preview datasets
+              are strictly isolated and disabled during live sessions. Employee, attendance, leave,
+              and payroll modules will be enabled progressively as their tenant-scoped Firestore
               migrations are completed.
             </p>
           </div>
@@ -132,96 +145,152 @@ export function LiveWorkspacePlaceholder({
         </div>
       </div>
 
-      {/* Verified Provisioned Identity Grid */}
-      <div className="border border-[#e6e7ea] bg-white">
-        <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Building2 className="w-4 h-4 text-[#2b8bf2]" />
-            <h3 className="text-[14px] font-medium text-[#14161c] m-0">
-              Verified Firestore Identity Profile
-            </h3>
-          </div>
-          <span className="text-[11.5px] font-medium uppercase tracking-[0.08em] text-[#15803d]">
-            Status: {userProfile.status}
-          </span>
-        </div>
+      {/* Workspace Utility Tabs (HR Account Management strictly visible to HR/Admins only) */}
+      <div className="flex flex-wrap border-b border-[#e6e7ea] gap-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab('status')}
+          className={`h-[40px] px-4 text-[13.5px] font-medium inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+            effectiveTab === 'status'
+              ? 'border-[#2b8bf2] text-[#14161c]'
+              : 'border-transparent text-[#7b7f8a] hover:text-[#14161c]'
+          }`}
+        >
+          <Building2 className="w-4 h-4" />
+          <span>Identity &amp; Migration Status</span>
+        </button>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#e6e7ea]">
-          <div className="p-4 border-b border-[#e6e7ea]">
-            <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-              Employee Name
-            </div>
-            <div className="text-[15px] font-medium text-[#14161c] mt-1">
-              {userProfile.displayName}
-            </div>
-            <div className="text-[12.5px] text-[#7b7f8a] mt-0.5 truncate">{userProfile.email}</div>
-          </div>
+        {isHrAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('accounts')}
+            className={`h-[40px] px-4 text-[13.5px] font-medium inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+              effectiveTab === 'accounts'
+                ? 'border-[#2b8bf2] text-[#14161c]'
+                : 'border-transparent text-[#7b7f8a] hover:text-[#14161c]'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>HR Account Provisioning</span>
+          </button>
+        )}
 
-          <div className="p-4 border-b border-[#e6e7ea]">
-            <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-              Provisioned Tenant &amp; Employee ID
-            </div>
-            <div className="text-[15px] font-medium text-[#14161c] mt-1 tabular-nums">
-              {userProfile.tenantId}
-            </div>
-            <div className="text-[12.5px] text-[#7b7f8a] mt-0.5 tabular-nums">
-              Employee ID: {userProfile.employeeId}
-            </div>
-          </div>
-
-          <div className="p-4 border-b border-[#e6e7ea]">
-            <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-              Assigned Role (Tenant-Scoped)
-            </div>
-            <div className="text-[15px] font-medium text-[#14161c] mt-1">
-              {ROLE_LABELS[userProfile.role]}
-            </div>
-            <div className="text-[12.5px] text-[#7b7f8a] mt-0.5">
-              Role Code: <code className="text-[#14161c]">{userProfile.role}</code>
-            </div>
-          </div>
-        </div>
-
-        <div className="px-5 py-3 bg-[#fafbfc] text-[12.5px] text-[#7b7f8a]">
-          {meta.summary}
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('security')}
+          className={`h-[40px] px-4 text-[13.5px] font-medium inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+            effectiveTab === 'security'
+              ? 'border-[#2b8bf2] text-[#14161c]'
+              : 'border-transparent text-[#7b7f8a] hover:text-[#14161c]'
+          }`}
+        >
+          <KeyRound className="w-4 h-4" />
+          <span>Account Security</span>
+        </button>
       </div>
 
-      {/* Module Migration Status Table */}
-      <div className="border border-[#e6e7ea] bg-white">
-        <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between gap-2">
-          <h3 className="text-[14px] font-medium text-[#14161c] m-0">
-            Live Firestore Backend Readiness
-          </h3>
-          <span className="text-[12px] text-[#7b7f8a]">Phase 1 Foundation Active</span>
-        </div>
-        <div className="divide-y divide-[#e6e7ea]">
-          {MIGRATION_ROADMAP.map((row) => {
-            const isConnected = row.status === 'Connected';
-            const isSelected = row.moduleId === activeModule;
-            return (
-              <div
-                key={row.name}
-                className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                  isSelected ? 'bg-[#f8fbff]' : 'bg-white'
-                }`}
-              >
-                <div>
-                  <div className="text-[14px] font-medium text-[#14161c]">{row.name}</div>
-                  <div className="text-[12.5px] text-[#7b7f8a]">{row.scope}</div>
-                </div>
-                <span
-                  className={`text-[12px] font-medium whitespace-nowrap ${
-                    isConnected ? 'text-[#15803d]' : 'text-[#7b7f8a]'
-                  }`}
-                >
-                  {row.status}
-                </span>
+      {effectiveTab === 'accounts' && isHrAdmin && (
+        <HrAccountManagementPanel callerProfile={userProfile} />
+      )}
+
+      {effectiveTab === 'security' && <AccountSecurityPanel />}
+
+      {effectiveTab === 'status' && (
+        <>
+          {/* Verified Provisioned Identity Grid */}
+          <div className="border border-[#e6e7ea] bg-white">
+            <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#2b8bf2]" />
+                <h3 className="text-[14px] font-medium text-[#14161c] m-0">
+                  Verified Firestore Identity Profile
+                </h3>
               </div>
-            );
-          })}
-        </div>
-      </div>
+              <span className="text-[11.5px] font-medium uppercase tracking-[0.08em] text-[#15803d]">
+                Status: {userProfile.status}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#e6e7ea]">
+              <div className="p-4 border-b border-[#e6e7ea]">
+                <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
+                  Employee Name
+                </div>
+                <div className="text-[15px] font-medium text-[#14161c] mt-1">
+                  {userProfile.displayName}
+                </div>
+                <div className="text-[12.5px] text-[#7b7f8a] mt-0.5 truncate">
+                  {userProfile.email}
+                </div>
+              </div>
+
+              <div className="p-4 border-b border-[#e6e7ea]">
+                <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
+                  Provisioned Tenant &amp; Employee ID
+                </div>
+                <div className="text-[15px] font-medium text-[#14161c] mt-1 tabular-nums">
+                  {userProfile.tenantId}
+                </div>
+                <div className="text-[12.5px] text-[#7b7f8a] mt-0.5 tabular-nums">
+                  Employee ID: {userProfile.employeeId}
+                </div>
+              </div>
+
+              <div className="p-4 border-b border-[#e6e7ea]">
+                <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
+                  Assigned Role (Tenant-Scoped)
+                </div>
+                <div className="text-[15px] font-medium text-[#14161c] mt-1">
+                  {ROLE_LABELS[userProfile.role]}
+                </div>
+                <div className="text-[12.5px] text-[#7b7f8a] mt-0.5">
+                  Role Code: <code className="text-[#14161c]">{userProfile.role}</code>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-[#fafbfc] text-[12.5px] text-[#7b7f8a]">
+              {meta.summary}
+            </div>
+          </div>
+
+          {/* Module Migration Status Table */}
+          <div className="border border-[#e6e7ea] bg-white">
+            <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between gap-2">
+              <h3 className="text-[14px] font-medium text-[#14161c] m-0">
+                Live Firestore Backend Readiness
+              </h3>
+              <span className="text-[12px] text-[#7b7f8a]">Phase 1 Foundation Active</span>
+            </div>
+            <div className="divide-y divide-[#e6e7ea]">
+              {MIGRATION_ROADMAP.map((row) => {
+                const isConnected = row.status === 'Connected';
+                const isSelected = row.moduleId === activeModule;
+                return (
+                  <div
+                    key={row.name}
+                    className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                      isSelected ? 'bg-[#f8fbff]' : 'bg-white'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-[14px] font-medium text-[#14161c]">{row.name}</div>
+                      <div className="text-[12.5px] text-[#7b7f8a]">{row.scope}</div>
+                    </div>
+                    <span
+                      className={`text-[12px] font-medium whitespace-nowrap ${
+                        isConnected ? 'text-[#15803d]' : 'text-[#7b7f8a]'
+                      }`}
+                    >
+                      {row.status}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

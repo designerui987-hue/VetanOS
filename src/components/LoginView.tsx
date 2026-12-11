@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,9 +6,13 @@ import {
   Building2,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   FlaskConical,
+  KeyRound,
   Loader2,
   LogOut,
+  MailCheck,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -29,16 +33,32 @@ export function LoginView({
   onEnterDemoPreview,
 }: LoginViewProps) {
   const {
+    authReady,
     signingIn,
     firebaseUser,
     userProfile,
     authError,
     access,
-    loginWithGoogle,
+    loginWithEmailPassword,
+    sendPasswordReset,
+    resendVerificationEmail,
+    refreshVerificationStatus,
     logout,
     refreshProfile,
     clearAuthError,
   } = useAuth();
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [resetMode, setResetMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
 
   const [copiedUid, setCopiedUid] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -66,10 +86,61 @@ export function LoginView({
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const handleSignInSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     clearAuthError();
-    await loginWithGoogle();
+    const ok = await loginWithEmailPassword(email, password);
+    if (ok) {
+      // Immediately clear plaintext password from component memory after authentication
+      setPassword('');
+    }
   };
+
+  const handleResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetBusy(true);
+    setResetFeedback(null);
+    try {
+      const res = await sendPasswordReset(resetEmail);
+      setResetFeedback(res);
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerificationBusy(true);
+    setVerificationNotice(null);
+    try {
+      await resendVerificationEmail();
+      setVerificationNotice(
+        'Verification email sent. Check your company inbox and spam folder, then click "Check Verification Status".'
+      );
+    } catch {
+      setVerificationNotice(
+        'Unable to send a new verification email right now. Please wait a minute and try again.'
+      );
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    setVerificationBusy(true);
+    setVerificationNotice(null);
+    try {
+      const verified = await refreshVerificationStatus();
+      if (!verified) {
+        setVerificationNotice(
+          'Your email is still marked unverified. Open the link in your inbox, then click Check Verification Status again.'
+        );
+      }
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const canShowDemoPreview = authReady && !firebaseUser;
 
   return (
     <div className="min-h-screen bg-[#bdbdbd] p-[6px] flex flex-col">
@@ -113,7 +184,7 @@ export function LoginView({
           <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-[#e6e7ea] flex flex-col justify-between p-7 md:p-10 bg-[#fafbfc]">
             <div>
               <p className="text-[12.5px] font-medium text-[#2b8bf2] mb-3">
-                Firebase Authentication · Provisioned Tenant Access
+                HR-Provisioned Email &amp; Password Access
               </p>
               <h1
                 className="font-serif-editorial text-[#14161c] m-0 mb-4"
@@ -128,9 +199,9 @@ export function LoginView({
                 VetanOS workspace
               </h1>
               <p className="text-[15px] text-[#7b7f8a] max-w-[38ch] mb-8">
-                Workspace access requires a Google identity backed by an active, HR-provisioned
-                VetanOS profile in Cloud Firestore. Roles and tenant boundaries are enforced
-                strictly from your provisioned record.
+                Employee accounts are provisioned exclusively by your HR or Tenant Administrator.
+                Use your company email and password to authenticate against your tenant-scoped
+                VetanOS profile.
               </p>
 
               {/* Editorial preview strip */}
@@ -161,8 +232,8 @@ export function LoginView({
                 </div>
                 <div className="grid grid-cols-3 divide-x divide-[#e6e7ea] text-left">
                   <div className="p-3.5">
-                    <div className="text-[11.5px] text-[#7b7f8a]">Identity</div>
-                    <div className="text-[15px] font-medium text-[#14161c]">Firebase Auth</div>
+                    <div className="text-[11.5px] text-[#7b7f8a]">Sign-In Method</div>
+                    <div className="text-[15px] font-medium text-[#14161c]">Email &amp; Password</div>
                   </div>
                   <div className="p-3.5">
                     <div className="text-[11.5px] text-[#7b7f8a]">Profile Store</div>
@@ -170,7 +241,7 @@ export function LoginView({
                   </div>
                   <div className="p-3.5">
                     <div className="text-[11.5px] text-[#7b7f8a]">Provisioning</div>
-                    <div className="text-[15px] font-medium text-[#14161c]">HR-Approved</div>
+                    <div className="text-[15px] font-medium text-[#14161c]">HR-Only</div>
                   </div>
                 </div>
               </div>
@@ -179,15 +250,14 @@ export function LoginView({
             <div className="mt-8 pt-4 border-t border-[#e6e7ea] flex items-center justify-between text-[13px] text-[#7b7f8a]">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-[#2b8bf2]" />
-                <span>Deny-by-default Firestore rules active</span>
+                <span>No public self-registration · Tenant-isolated RBAC</span>
               </span>
               <span>{activeFiscalYear}</span>
             </div>
           </div>
 
-          {/* Right column: Real Firebase Authentication + Isolated Demo Preview */}
+          {/* Right column: Email/Password Authentication + Isolated Demo Preview */}
           <div className="lg:col-span-7 p-7 md:p-10 flex flex-col justify-between gap-8">
-            {/* PRIMARY SECTION: REAL FIREBASE AUTHENTICATION */}
             <div>
               <div className="flex items-center justify-between gap-3 mb-2">
                 <span className="text-[11.5px] font-medium uppercase tracking-[0.12em] text-[#2b8bf2]">
@@ -210,15 +280,74 @@ export function LoginView({
                         Verifying VetanOS session &amp; profile
                       </div>
                       <p className="text-[13.5px] text-[#7b7f8a] m-0 mt-0.5">
-                        Checking Firebase Authentication and retrieving your provisioned HRMS
-                        profile from Cloud Firestore...
+                        Checking Firebase Authentication session and retrieving your provisioned
+                        HRMS profile...
                       </p>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* 2. AUTHENTICATED & ACTIVE PROFILE */}
+              {/* 2. EMAIL VERIFICATION PENDING SCREEN */}
+              {access.liveStatus === 'email_unverified' && firebaseUser && (
+                <div
+                  role="alert"
+                  className="border border-[#f3d19e] bg-[#fff9eb] p-6 space-y-4"
+                >
+                  <div className="flex items-start gap-3">
+                    <MailCheck className="w-5 h-5 text-[#b45309] shrink-0 mt-0.5" />
+                    <div>
+                      <h2 className="text-[18px] font-medium text-[#14161c] m-0">
+                        Verify your company email address
+                      </h2>
+                      <p className="text-[14px] text-[#4b5563] m-0 mt-1.5 leading-relaxed">
+                        Workspace access requires a verified company email address. Please open the
+                        verification link sent to{' '}
+                        <strong className="text-[#14161c]">
+                          {firebaseUser.email ?? 'your account'}
+                        </strong>
+                        , then check verification status below.
+                      </p>
+                    </div>
+                  </div>
+
+                  {verificationNotice && (
+                    <div className="border border-[#e6e7ea] bg-white px-4 py-3 text-[13px] text-[#14161c]">
+                      {verificationNotice}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      disabled={verificationBusy}
+                      onClick={() => void handleCheckVerification()}
+                      className="h-[42px] px-4 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-60 text-white text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${verificationBusy ? 'animate-spin' : ''}`} />
+                      <span>Check Verification Status</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={verificationBusy}
+                      onClick={() => void handleResendVerification()}
+                      className="h-[42px] px-4 bg-white border border-[#e6e7ea] hover:border-[#14161c] disabled:opacity-60 text-[#14161c] text-[13.5px] font-medium cursor-pointer transition-colors"
+                    >
+                      Resend Verification Email
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void logout()}
+                      className="h-[42px] px-4 bg-white border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 3. AUTHENTICATED & ACTIVE PROFILE */}
               {access.liveStatus === 'authenticated_active' && userProfile && (
                 <div className="border border-[#cce2fc] bg-[#f2f7fe] p-6 space-y-5">
                   <div className="flex items-start gap-3">
@@ -228,8 +357,9 @@ export function LoginView({
                         Verified VetanOS Account
                       </h2>
                       <p className="text-[13.5px] text-[#7b7f8a] m-0 mt-1">
-                        Signed in as <strong className="text-[#14161c]">{userProfile.displayName}</strong>{' '}
-                        ({userProfile.email}) · Tenant{' '}
+                        Signed in as{' '}
+                        <strong className="text-[#14161c]">{userProfile.displayName}</strong> (
+                        {userProfile.email}) · Tenant{' '}
                         <code className="text-[12.5px] text-[#14161c]">{userProfile.tenantId}</code>{' '}
                         · Role <strong className="text-[#14161c]">{userProfile.role}</strong>.
                       </p>
@@ -256,7 +386,7 @@ export function LoginView({
                 </div>
               )}
 
-              {/* 3. ACCESS DENIED (MISSING / INACTIVE / SUSPENDED / INVALID PROFILE) */}
+              {/* 4. ACCESS DENIED (MISSING / INACTIVE / SUSPENDED / INVALID PROFILE) */}
               {access.liveStatus === 'access_denied' && firebaseUser && (
                 <div
                   role="alert"
@@ -277,13 +407,13 @@ export function LoginView({
 
                   <div className="border border-[#e6e7ea] bg-white p-4 space-y-2 text-[13px]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#7b7f8a]">Signed-in Google account</span>
+                      <span className="text-[#7b7f8a]">Signed-in company account</span>
                       <span className="font-medium text-[#14161c] truncate">
                         {firebaseUser.email ?? 'No email available'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#e6e7ea]">
-                      <span className="text-[#7b7f8a]">Firebase UID (for HR provisioning)</span>
+                      <span className="text-[#7b7f8a]">Firebase UID (for HR administrator)</span>
                       <div className="flex items-center gap-2 min-w-0">
                         <code className="text-[12px] text-[#14161c] bg-[#f7f8fa] px-2 py-0.5 border border-[#e6e7ea] truncate max-w-[220px]">
                           {firebaseUser.uid}
@@ -309,12 +439,6 @@ export function LoginView({
                     </div>
                   </div>
 
-                  <p className="text-[12.5px] text-[#7b7f8a] m-0">
-                    Share your Firebase UID with your VetanOS HR or Tenant Administrator so they can
-                    provision an <code className="text-[#14161c]">ACTIVE</code> profile under{' '}
-                    <code className="text-[#14161c]">users/{firebaseUser.uid}</code>.
-                  </p>
-
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
@@ -337,7 +461,7 @@ export function LoginView({
                 </div>
               )}
 
-              {/* 4. AUTHENTICATION / PROFILE ERROR */}
+              {/* 5. AUTHENTICATION / PROFILE ERROR BANNER */}
               {access.liveStatus === 'auth_error' && (
                 <div
                   role="alert"
@@ -347,96 +471,233 @@ export function LoginView({
                     <AlertTriangle className="w-5 h-5 text-[#dc2626] shrink-0 mt-0.5" />
                     <div>
                       <h2 className="text-[16px] font-medium text-[#14161c] m-0">
-                        {access.denialTitle ?? 'Authentication Error'}
+                        {access.denialTitle ?? 'Sign-In Error'}
                       </h2>
                       <p className="text-[13.5px] text-[#4b5563] m-0 mt-1">
                         {authError ?? access.denialMessage}
                       </p>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {firebaseUser ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={refreshing}
-                          onClick={() => void handleRefreshProfile()}
-                          className="h-[40px] px-4 bg-[#14161c] hover:bg-[#2c303a] text-white text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
-                        >
-                          <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-                          <span>Retry Profile Load</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void logout()}
-                          className="h-[40px] px-4 bg-white border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
-                        >
-                          <LogOut className="w-4 h-4" />
-                          <span>Sign Out</span>
-                        </button>
-                      </>
-                    ) : (
+                  {firebaseUser && (
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <button
                         type="button"
-                        onClick={clearAuthError}
-                        className="h-[38px] px-3.5 bg-white border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] text-[13px] font-medium cursor-pointer transition-colors"
+                        disabled={refreshing}
+                        onClick={() => void handleRefreshProfile()}
+                        className="h-[40px] px-4 bg-[#14161c] hover:bg-[#2c303a] text-white text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
                       >
-                        Dismiss
+                        <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                        <span>Retry Profile Load</span>
                       </button>
-                    )}
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => void logout()}
+                        className="h-[40px] px-4 bg-white border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <LogOut className="w-4 h-4" />
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* 5. PRIMARY GOOGLE SIGN-IN CARD (when not signed in) */}
+              {/* 6. EMAIL & PASSWORD SIGN-IN OR PASSWORD RECOVERY (when signed out) */}
               {!firebaseUser && access.liveStatus !== 'loading' && (
                 <div className="border border-[#e6e7ea] bg-white p-6 space-y-5">
-                  <div>
-                    <h2 className="text-[20px] font-medium text-[#14161c] m-0 mb-1.5">
-                      Authenticate with your company Google account
-                    </h2>
-                    <p className="text-[14px] text-[#7b7f8a] m-0 leading-relaxed">
-                      Sign in via Firebase Authentication. VetanOS will verify your provisioned
-                      profile in Firestore before opening your tenant workspace.
-                    </p>
-                  </div>
+                  {!resetMode ? (
+                    <>
+                      <div>
+                        <h2 className="text-[20px] font-medium text-[#14161c] m-0 mb-1.5">
+                          Sign in with your company credentials
+                        </h2>
+                        <p className="text-[14px] text-[#7b7f8a] m-0 leading-relaxed">
+                          Enter the company email address and password provided by your HR
+                          administrator.
+                        </p>
+                      </div>
 
-                  <button
-                    type="button"
-                    disabled={signingIn}
-                    onClick={() => void handleGoogleLogin()}
-                    className="w-full sm:w-auto h-[46px] px-6 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-60 text-white text-[14.5px] font-medium inline-flex items-center justify-center gap-3 cursor-pointer transition-colors"
-                  >
-                    {signingIn ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Signing in with Google...</span>
-                      </>
-                    ) : (
-                      <>
-                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                          <path
-                            fill="#ffffff"
-                            d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.71 4.35-5.27 4.35-3.17 0-5.76-2.62-5.76-5.85s2.59-5.85 5.76-5.85c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.21 14.69 3.3 12.17 3.3 7.21 3.3 3.2 7.31 3.2 12.27s4.01 8.97 8.97 8.97c5.18 0 8.62-3.64 8.62-8.77 0-.59-.06-1.04-.14-1.37z"
+                      <form onSubmit={(e) => void handleSignInSubmit(e)} className="space-y-4">
+                        <div>
+                          <label
+                            htmlFor="vetanos-email"
+                            className="block text-[12.5px] font-medium text-[#14161c] mb-1.5"
+                          >
+                            Company email
+                          </label>
+                          <input
+                            id="vetanos-email"
+                            type="email"
+                            required
+                            autoComplete="username"
+                            placeholder="name@company.in"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            className="w-full h-[44px] px-3.5 border border-[#e6e7ea] text-[14px] text-[#14161c] placeholder:text-[#9ca3af] focus:border-[#2b8bf2] focus:outline-none"
                           />
-                        </svg>
-                        <span>Continue with Google</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </>
-                    )}
-                  </button>
+                        </div>
 
-                  <div className="pt-3 border-t border-[#e6e7ea] text-[12.5px] text-[#7b7f8a] leading-relaxed">
-                    Public self-registration is disabled. New employees must be provisioned by an HR
-                    or Tenant Administrator in Firestore (<code className="text-[#14161c]">users/&#123;uid&#125;</code>)
-                    before workspace access is granted.
-                  </div>
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label
+                              htmlFor="vetanos-password"
+                              className="block text-[12.5px] font-medium text-[#14161c]"
+                            >
+                              Password
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                clearAuthError();
+                                setResetEmail(email);
+                                setResetFeedback(null);
+                                setResetMode(true);
+                              }}
+                              className="text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
+                            >
+                              Forgot Password?
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <input
+                              id="vetanos-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              autoComplete="current-password"
+                              placeholder="Enter your password"
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              className="w-full h-[44px] pl-3.5 pr-11 border border-[#e6e7ea] text-[14px] text-[#14161c] placeholder:text-[#9ca3af] focus:border-[#2b8bf2] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              aria-label={showPassword ? 'Hide password' : 'Show password'}
+                              onClick={() => setShowPassword((prev) => !prev)}
+                              className="absolute right-0 top-0 h-[44px] w-[42px] flex items-center justify-center text-[#7b7f8a] hover:text-[#14161c] cursor-pointer"
+                            >
+                              {showPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="pt-1 flex flex-wrap items-center gap-3">
+                          <button
+                            type="submit"
+                            disabled={signingIn}
+                            className="w-full sm:w-auto h-[46px] px-6 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-60 text-white text-[14.5px] font-medium inline-flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
+                          >
+                            {signingIn ? (
+                              <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>Signing In...</span>
+                              </>
+                            ) : (
+                              <>
+                                <span>Sign In</span>
+                                <ArrowRight className="w-4 h-4" />
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </form>
+
+                      <div className="pt-3 border-t border-[#e6e7ea] text-[12.5px] text-[#7b7f8a] leading-relaxed">
+                        Public self-registration is disabled. New employee accounts, roles, and
+                        tenant assignments are provisioned exclusively by HR or Tenant
+                        Administrators.
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2b8bf2] mb-1">
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Password Recovery</span>
+                          </div>
+                          <h2 className="text-[19px] font-medium text-[#14161c] m-0">
+                            Reset your VetanOS password
+                          </h2>
+                          <p className="text-[13.5px] text-[#7b7f8a] m-0 mt-1">
+                            Enter your company email address. If an active VetanOS account exists,
+                            Firebase will email you a password reset link.
+                          </p>
+                        </div>
+                      </div>
+
+                      <form onSubmit={(e) => void handleResetSubmit(e)} className="space-y-4">
+                        <div>
+                          <label
+                            htmlFor="vetanos-reset-email"
+                            className="block text-[12.5px] font-medium text-[#14161c] mb-1.5"
+                          >
+                            Company email
+                          </label>
+                          <input
+                            id="vetanos-reset-email"
+                            type="email"
+                            required
+                            autoComplete="username"
+                            placeholder="name@company.in"
+                            value={resetEmail}
+                            onChange={(e) => setResetEmail(e.target.value)}
+                            className="w-full h-[44px] px-3.5 border border-[#e6e7ea] text-[14px] text-[#14161c] placeholder:text-[#9ca3af] focus:border-[#2b8bf2] focus:outline-none"
+                          />
+                        </div>
+
+                        {resetFeedback && (
+                          <div
+                            role="status"
+                            className={`px-4 py-3 text-[13px] border ${
+                              resetFeedback.ok
+                                ? 'border-[#cce2fc] bg-[#f2f7fe] text-[#14161c]'
+                                : 'border-[#f5c2c7] bg-[#fff5f5] text-[#991b1b]'
+                            }`}
+                          >
+                            {resetFeedback.message}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="submit"
+                            disabled={resetBusy}
+                            className="h-[44px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-60 text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
+                          >
+                            {resetBusy ? (
+                              <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>Sending Reset Link...</span>
+                              </>
+                            ) : (
+                              <span>Send Reset Link</span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetMode(false);
+                              setResetFeedback(null);
+                            }}
+                            className="h-[44px] px-4 bg-white border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] text-[13.5px] font-medium cursor-pointer transition-colors"
+                          >
+                            Back to Sign In
+                          </button>
+                        </div>
+                      </form>
+                    </>
+                  )}
                 </div>
               )}
             </div>
 
             {/* SEPARATED SECONDARY SECTION: EXPLICIT DEMO PREVIEW MODE */}
-            {!firebaseUser && (
+            {/* Strictly unavailable until Firebase auth restoration completes and confirms no signed-in user */}
+            {canShowDemoPreview && (
               <div className="pt-6 border-t border-[#e6e7ea]">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div className="inline-flex items-center gap-2">

@@ -399,6 +399,7 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
   const {
     canManagePeople,
     canApproveLeave,
+    canViewAllPayroll,
     canMakePayroll,
     canReviewPayroll,
     canLockPayroll,
@@ -773,6 +774,7 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     canReopenPayroll,
     canManagePeople,
     canApproveLeave,
+    canViewAllPayroll,
     canMakePayroll,
     canReviewPayroll,
     canLockPayroll,

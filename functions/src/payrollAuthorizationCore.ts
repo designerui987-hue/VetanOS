@@ -18,12 +18,18 @@ import {
 } from './rbac';
 
 /**
- * Trusted server-side payroll maker/checker authorization foundation.
+ * Trusted server-side payroll maker/checker authorization core (reusable security foundation).
  *
- * NOTE: This module provides authoritative backend identity verification, tenant
- * isolation, maker/checker enforcement, and sanitized audit-event recording for
- * payroll actions. It does NOT implement a live payroll calculation engine and does
- * NOT unlock the Firestore `/payroll` collection.
+ * Deployment / Exposure Status (TASK 04.1):
+ * - Tested authorization core: YES (`executeAuthorizePayrollTransition`, covered by unit/integration tests).
+ * - Exposed Firebase callable (`functions/src/index.ts`): NO — intentionally NOT exported as an
+ *   `onCall` endpoint yet because the live payroll Firestore schema and persistence layer do not
+ *   exist yet, and `/payroll` remains strictly locked (`allow read, write: if false`).
+ * - Deployed Firebase callable: NO.
+ *
+ * This module verifies Firebase Auth UID + email + `emailVerified` against server-loaded
+ * `/users/{uid}`, ignores client-supplied claims, enforces tenant isolation and maker/checker
+ * separation of duties, and emits sanitized audit events via an optional callback.
  */
 
 export interface PayrollTransitionAuthorizationInput {

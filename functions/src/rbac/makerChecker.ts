@@ -4,6 +4,7 @@ import {
   SessionMode,
   TrustedAuthPrincipal,
   authorizeAction,
+  validatePrincipalIntegrity,
 } from './evaluator';
 
 export type PayrollRunStage = 'DRAFT' | 'CALCULATED' | 'REVIEWED' | 'LOCKED' | 'EXPORTED';
@@ -89,9 +90,32 @@ export function evaluatePayrollMakerChecker(
 ): PayrollMakerCheckerDecision {
   const requiredPermission = ACTION_PERMISSION_MAP[action];
 
-  // Explicit reviewer modification guard before generic permission check for crisp audit semantics
+  // Step 1a: Principal integrity (authenticated, verified email, ACTIVE status, Demo/Live boundary)
+  const integrity = validatePrincipalIntegrity(principal, run.environment);
+  if (!integrity.allowed || !principal) {
+    return {
+      allowed: false,
+      reasonCode: integrity.reasonCode,
+      message: integrity.message,
+      requiredPermission,
+    };
+  }
+
+  // Step 1b: Strict tenant isolation before any role-specific messages
+  const targetTenant = typeof run.tenantId === 'string' ? run.tenantId.trim() : '';
+  if (!targetTenant || targetTenant !== principal.tenantId) {
+    return {
+      allowed: false,
+      reasonCode: 'CROSS_TENANT_DENIED',
+      message:
+        'Cross-tenant access is prohibited. Actions are strictly restricted to your assigned tenant.',
+      requiredPermission,
+    };
+  }
+
+  // Step 1c: Explicit reviewer modification guard for active, verified, same-tenant reviewers
   if (
-    principal?.role === 'PAYROLL_REVIEWER' &&
+    principal.role === 'PAYROLL_REVIEWER' &&
     (action === 'prepare' || action === 'calculate' || action === 'submit_for_review')
   ) {
     return {
@@ -103,13 +127,13 @@ export function evaluatePayrollMakerChecker(
     };
   }
 
-  // Step 1: Base RBAC authorization (identity, verified email, ACTIVE status, tenant isolation, permission)
+  // Step 1d: Explicit action-level RBAC permission check
   const baseDecision = authorizeAction(principal, requiredPermission, {
     tenantId: run.tenantId,
     environment: run.environment,
   });
 
-  if (!baseDecision.allowed || !principal) {
+  if (!baseDecision.allowed) {
     return {
       allowed: false,
       reasonCode: baseDecision.reasonCode,

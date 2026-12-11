@@ -30,18 +30,17 @@ export function PayrollModule({ store }: PayrollModuleProps) {
   const [payslipEmpId, setPayslipEmpId] = useState<string | null>(null);
   const fiscalYearLabel = useMemo(() => currentFiscalYearLabelIst(), []);
 
-  // Scope payroll register strictly to self for Employee role; tenant+entity scope for payroll/admin roles
+  // Strictly scope payroll register by centralized RBAC `payroll.view_all` permission:
+  // Roles with only `payroll.view_own` (EMPLOYEE, MANAGER, HR_ADMIN, TENANT_ADMIN) see ONLY their own payslip.
+  const isSelfPayrollOnly = !store.canViewAllPayroll;
   const scopedEmployees = useMemo(() => {
-    if (store.isEmployeeSelfService && store.persona.employeeId) {
-      return store.allTenantEmployees.filter((e) => e.id === store.persona.employeeId);
+    if (isSelfPayrollOnly) {
+      return store.persona.employeeId
+        ? store.allTenantEmployees.filter((e) => e.id === store.persona.employeeId)
+        : [];
     }
     return store.employees;
-  }, [
-    store.allTenantEmployees,
-    store.employees,
-    store.isEmployeeSelfService,
-    store.persona.employeeId,
-  ]);
+  }, [isSelfPayrollOnly, store.allTenantEmployees, store.employees, store.persona.employeeId]);
 
   const rows = useMemo(
     () =>
@@ -75,14 +74,18 @@ export function PayrollModule({ store }: PayrollModuleProps) {
   const isImmutable = store.payrollImmutable;
   const canEditPayrollInputs = store.canMakePayroll && store.payrollInputsEditable;
   const canExportBankCsv = store.canExportPayroll;
+  const isSelfMakerViolation =
+    store.payrollRun.calculatedBy === store.persona.name ||
+    Boolean(store.payrollRun.modifiedBy?.includes(store.persona.name));
+  const canApproveCurrentRun = store.canReviewPayroll && !isSelfMakerViolation;
 
   // Identify matching persona in active tenant or explain read-only/immutable payroll stages
   const roleGuidance = useMemo(() => {
-    if (store.isEmployeeSelfService) {
+    if (isSelfPayrollOnly) {
       return {
         message: isInputsReadOnly
-          ? `Self-Service View: Showing your individual monthly payslip estimate. Tax regime switches are read-only while payroll is in ${store.payrollRun.stage} stage.`
-          : 'Self-Service View: Showing your individual monthly payslip estimate. Company-wide payroll administration is restricted to Payroll Admin and Payroll Reviewer roles.',
+          ? `Self-Service Payroll View: Showing your individual monthly payslip estimate (${store.persona.roleLabel}). Tax regime switches are read-only while payroll is in ${store.payrollRun.stage} stage.`
+          : `Self-Service Payroll View: Showing your individual monthly payslip estimate. Company-wide payroll registers and run controls are restricted to roles with payroll.view_all authorization (Payroll Admin, Payroll Reviewer, Tenant Super Admin).`,
         switchTarget: undefined,
       };
     }
@@ -96,12 +99,24 @@ export function PayrollModule({ store }: PayrollModuleProps) {
         switchTarget: target,
       };
     }
-    if (stage === 'CALCULATED' && !store.canReviewPayroll) {
+    if (stage === 'CALCULATED' && !canApproveCurrentRun) {
       const target =
-        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_REVIEWER') ??
-        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'SUPER_ADMIN');
+        PERSONAS.find(
+          (p) =>
+            p.tenantId === store.tenantId &&
+            p.role === 'PAYROLL_REVIEWER' &&
+            p.name !== store.persona.name
+        ) ??
+        PERSONAS.find(
+          (p) =>
+            p.tenantId === store.tenantId &&
+            p.role === 'SUPER_ADMIN' &&
+            p.name !== store.persona.name
+        );
       return {
-        message: `Maker-checker control active: Stage 02 (Checker Review) must be verified by an independent Payroll Reviewer or Super Admin.`,
+        message: isSelfMakerViolation
+          ? 'Maker-checker control active: You calculated or modified this payroll cycle and cannot approve the same run. An independent Payroll Reviewer must approve Stage 02.'
+          : 'Maker-checker control active: Stage 02 (Checker Review) must be verified by an independent Payroll Reviewer or Super Admin.',
         switchTarget: target,
       };
     }
@@ -139,13 +154,15 @@ export function PayrollModule({ store }: PayrollModuleProps) {
     }
     return null;
   }, [
+    canApproveCurrentRun,
     canExportBankCsv,
     isInputsReadOnly,
+    isSelfMakerViolation,
+    isSelfPayrollOnly,
     store.canLockPayroll,
     store.canMakePayroll,
-    store.canReviewPayroll,
-    store.isEmployeeSelfService,
     store.payrollRun.stage,
+    store.persona.name,
     store.persona.roleLabel,
     store.tenantId,
   ]);
@@ -205,9 +222,9 @@ export function PayrollModule({ store }: PayrollModuleProps) {
       <div className="no-print space-y-6">
         <PageHeader
           eyebrow={`India Statutory Engine · ${store.payrollRun.monthLabel} · ${fiscalYearLabel}`}
-          title={store.isEmployeeSelfService ? 'My Payslip & Tax Summary' : 'India Payroll Pipeline'}
+          title={isSelfPayrollOnly ? 'My Payslip & Tax Summary' : 'India Payroll Pipeline'}
           actions={
-            !store.isEmployeeSelfService ? (
+            !isSelfPayrollOnly ? (
               <>
                 {store.canReopenPayroll && (
                   <button
@@ -234,15 +251,15 @@ export function PayrollModule({ store }: PayrollModuleProps) {
                 {store.payrollRun.stage === 'CALCULATED' && (
                   <button
                     type="button"
-                    disabled={!store.canReviewPayroll}
+                    disabled={!canApproveCurrentRun}
                     onClick={() => store.advancePayrollStage('REVIEWED')}
                     className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
                   >
                     <ShieldCheck className="w-4 h-4" />
                     <span>
-                      {store.canReviewPayroll
+                      {canApproveCurrentRun
                         ? '02. Approve Checker Review'
-                        : 'Awaiting Payroll Reviewer'}
+                        : 'Awaiting Independent Reviewer'}
                     </span>
                   </button>
                 )}
@@ -295,7 +312,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
         )}
 
         {/* 4-Stage Guided Stepper */}
-        {!store.isEmployeeSelfService && (
+        {!isSelfPayrollOnly && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-t border-l border-[#e6e7ea]">
             {[
               {
@@ -373,9 +390,9 @@ export function PayrollModule({ store }: PayrollModuleProps) {
           items={[
             {
               id: 'gross',
-              label: store.isEmployeeSelfService ? 'Monthly Gross' : 'Total Monthly Gross',
+              label: isSelfPayrollOnly ? 'Monthly Gross' : 'Total Monthly Gross',
               value: formatINR(totals.gross),
-              sub: store.isEmployeeSelfService
+              sub: isSelfPayrollOnly
                 ? store.payrollRun.monthLabel
                 : `${rows.length} employees`,
             },
@@ -399,8 +416,8 @@ export function PayrollModule({ store }: PayrollModuleProps) {
             },
             {
               id: 'net',
-              label: store.isEmployeeSelfService ? 'Estimated Net Pay' : 'Net Bank Payout',
-              value: store.isEmployeeSelfService
+              label: isSelfPayrollOnly ? 'Estimated Net Pay' : 'Net Bank Payout',
+              value: isSelfPayrollOnly
                 ? formatINR(totals.net)
                 : formatINRCompact(totals.net),
               valueTone: 'accent',

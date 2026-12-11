@@ -12,7 +12,7 @@ All RBAC roles, permission identifiers, role-permission mappings, authorization 
 | `functions/src/rbac/policy.ts` | Authoritative `ROLE_PERMISSION_MATRIX` and `ASSIGNABLE_ROLES_BY_CALLER` hierarchy |
 | `functions/src/rbac/evaluator.ts` | Centralized `authorizeAction`, `authorizeAccountManagementAction`, `canAccessModule`, `getAccessibleModules`, and `validatePrincipalIntegrity` |
 | `functions/src/rbac/makerChecker.ts` | Trusted `evaluatePayrollMakerChecker` enforcing separation of duties (preparer or prior modifier cannot approve) and payroll stage immutability |
-| `functions/src/payrollAuthorizationCore.ts` | Server-side `executeAuthorizePayrollTransition` verifying Firebase Auth UID against Firestore `/users/{uid}`, ignoring client claims, enforcing maker/checker, and emitting sanitized audit events |
+| `functions/src/payrollAuthorizationCore.ts` | Tested server-side authorization core (`executeAuthorizePayrollTransition`) verifying Firebase Auth UID against Firestore `/users/{uid}`, ignoring client claims, enforcing maker/checker, and emitting sanitized audit events *(NOT yet an exposed or deployed Firebase callable)* |
 | `functions/src/rbac/auditEvents.ts` | Extensible `AuditEventRecord` schema and `createSafeAuditEvent` / `sanitizeAuditMetadata` credential-stripping builder |
 | `src/rbac/index.ts` | Frontend re-export barrel + `buildLiveRbacPrincipal` and `buildDemoRbacPrincipal` |
 | `src/hooks/useRbac.ts` | React hook deriving Live permissions strictly from verified Firebase Auth + Firestore `/users/{uid}` profile (and isolating Demo Preview permissions) |
@@ -84,7 +84,7 @@ Because `functions/src/rbac/` is self-contained inside `functions/src/`, Firebas
 | `administration.manage_tenant_settings` | ✓ | ✓ | — | — | — | — | — |
 | `administration.view_audit_logs` | ✓ | ✓ | — | — | — | — | — |
 
-*\*`SUPER_ADMIN` remains unconditionally subject to payroll maker/checker separation (`preparedByUid !== actor.uid`).*
+*\*`SUPER_ADMIN` remains unconditionally subject to payroll maker/checker separation (`preparedByUid !== actor.uid` and `actor.uid` not in `modifiedByUids`).*
 
 ## 4. Account Administration Hierarchy
 
@@ -97,14 +97,26 @@ Enforced identically across `functions/src/rbac/policy.ts`, `functions/src/provi
 
 ## 5. Payroll Maker/Checker Separation (`evaluatePayrollMakerChecker`)
 
-- **Preparer cannot approve own run**: `review` and `approve` require a recorded `preparedByUid` and reject `preparedByUid === principal.uid` with `SELF_APPROVAL_PROHIBITED` for every role, including `SUPER_ADMIN`.
-- **Reviewer cannot modify calculations**: `PAYROLL_REVIEWER` is explicitly blocked from `prepare`, `calculate`, and `submit_for_review` with `CHECKER_MODIFICATION_PROHIBITED`.
-- **Explicit lock & export stages**: `lock` requires `payroll.lock`, `stage === 'REVIEWED'`, and a distinct `approvedByUid`; `export` requires `payroll.export` and `stage === 'LOCKED' | 'EXPORTED'`.
+- **Preparer and prior modifiers cannot approve own run**: `review` and `approve` require a recorded `preparedByUid` and reject `preparedByUid === principal.uid` OR `modifiedByUids.includes(principal.uid)` with `SELF_APPROVAL_PROHIBITED` for every role, including `SUPER_ADMIN` and `PAYROLL_REVIEWER`.
+- **Reviewer cannot modify calculations**: Active, verified, same-tenant `PAYROLL_REVIEWER` accounts are explicitly blocked from `prepare`, `calculate`, and `submit_for_review` with `CHECKER_MODIFICATION_PROHIBITED` (after principal integrity and tenant isolation checks fail closed first).
+- **Explicit lock & export stages**: `lock` requires `payroll.lock`, `stage === 'REVIEWED'`, and an independent `approvedByUid` (neither preparer nor prior modifier); `export` requires `payroll.export` and `stage === 'LOCKED' | 'EXPORTED'`.
 - **Immutability**: Once `LOCKED` or `EXPORTED`, any attempt to prepare, calculate, submit, review, approve, or re-lock fails with `PAYROLL_IMMUTABLE`.
 
-## 6. Auditability Foundation & Current Limitations
+## 6. Backend Exposure & Deployment Matrix
+
+TASK 04.1 explicitly distinguishes between a tested authorization core, an exposed Firebase callable in `functions/src/index.ts`, and a deployed Firebase callable:
+
+| Capability | Tested Authorization Core | Exposed Firebase Callable (`functions/src/index.ts`) | Deployed Firebase Callable |
+| --- | :---: | :---: | :---: |
+| Employee Account Provisioning (`executeProvisionEmployeeAccount` / `provisionEmployeeAccount`) | Yes (`functions/src/provisioningCore.ts`) | Yes (`provisionEmployeeAccount`) | No (not deployed in TASK 04.1) |
+| Account Status Synchronization (`executeUpdateEmployeeAccountStatus` / `updateEmployeeAccountStatus`) | Yes (`functions/src/provisioningCore.ts`) | Yes (`updateEmployeeAccountStatus`) | No (not deployed in TASK 04.1) |
+| Payroll Maker/Checker Transition Guard (`executeAuthorizePayrollTransition`) | Yes (`functions/src/payrollAuthorizationCore.ts`) | **No** (deferred until live payroll Firestore schema & persistence exist) | **No** |
+
+`executeAuthorizePayrollTransition` is intentionally NOT exported as an `onCall` callable yet because no live payroll Firestore schema or persistence layer exists, `/payroll` remains strictly locked (`allow read, write: if false`), and exposing an endpoint backed by client-supplied or stubbed payroll state would violate server-authoritative security.
+
+## 7. Auditability Foundation & Current Limitations
 
 - `functions/src/rbac/auditEvents.ts` defines typed `AuditEventRecord` payloads for `user.provisioned`, `user.role_changed`, `user.status_changed`, `payroll.reviewed`, `payroll.approved`, `payroll.locked`, and `payroll.exported`, and strips forbidden credential/PII fields (`password`, `initialPassword`, `token`, `secret`, `pan`, `aadhaar`, `bankAccount`, etc.).
-- `executeProvisionEmployeeAccount` and `executeUpdateEmployeeAccountStatus` emit sanitized audit events via an optional `onAuditEvent` dependency hook.
-- **Current Limitation (Phase 1 Foundation)**: This task establishes the typed audit-event contract and sanitization foundation only. Live Firestore `/auditLogs` persistence and an audit log viewer are not yet connected, and `/auditLogs/{eventId}` remains explicitly denied (`allow read, write: if false`) in `firestore.rules` alongside `/tenants`, `/employees`, `/attendance`, `/leaves`, `/payroll`, and `/compensation`.
-- **Not Yet Deployed**: Firebase Cloud Functions and Firestore Security Rules are not automatically deployed by this task; live deployment follows review and CI verification.
+- `executeProvisionEmployeeAccount`, `executeUpdateEmployeeAccountStatus`, and `executeAuthorizePayrollTransition` emit sanitized audit events via an optional `onAuditEvent` dependency hook.
+- **Audit Persistence Deferred**: Live Firestore `/auditLogs` persistence and an audit log viewer are NOT implemented in TASK 04.1. `/auditLogs/{eventId}` remains explicitly denied (`allow read, write: if false`) in `firestore.rules` alongside `/tenants`, `/employees`, `/attendance`, `/leaves`, `/payroll`, and `/compensation`.
+- **Not Deployed**: Neither Firebase Cloud Functions nor Firestore Security Rules were deployed as part of TASK 04.1.

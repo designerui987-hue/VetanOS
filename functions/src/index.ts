@@ -15,6 +15,16 @@ import {
 } from './provisioningCore';
 
 /**
+ * Exposed Firebase Cloud Functions v2 callables:
+ * - `provisionEmployeeAccount`
+ * - `updateEmployeeAccountStatus`
+ *
+ * Note on Payroll Authorization (`./payrollAuthorizationCore.ts`):
+ * `executeAuthorizePayrollTransition` is intentionally kept as a tested server-side
+ * authorization core and is NOT exported as an `onCall` callable here until a real
+ * tenant-scoped payroll Firestore schema and persistence layer exist (`/payroll` remains
+ * strictly deny-by-default).
+ *
  * Must match firebase-applet-config.json `firestoreDatabaseId` consistently across
  * frontend, Cloud Functions, emulator, and deployment configuration.
  */

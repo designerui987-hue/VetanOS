@@ -31,6 +31,7 @@ export interface DomainTransitionResult {
 export interface RoleCapabilities {
   canManagePeople: boolean;
   canApproveLeave: boolean;
+  canViewAllPayroll: boolean;
   canMakePayroll: boolean;
   canReviewPayroll: boolean;
   canLockPayroll: boolean;
@@ -42,6 +43,7 @@ export function getRoleCapabilities(persona: Persona): RoleCapabilities {
   return {
     canManagePeople: roleHasPermission(persona.role, 'people.create'),
     canApproveLeave: roleHasPermission(persona.role, 'leave.approve'),
+    canViewAllPayroll: roleHasPermission(persona.role, 'payroll.view_all'),
     canMakePayroll: roleHasPermission(persona.role, 'payroll.prepare'),
     canReviewPayroll: roleHasPermission(persona.role, 'payroll.approve'),
     canLockPayroll: roleHasPermission(persona.role, 'payroll.lock'),
@@ -175,6 +177,10 @@ export function setEmployeeLopTransition(
 
   const safeLop = Number.isFinite(lopDays) ? Math.max(0, Math.min(15, Math.floor(lopDays))) : 0;
 
+  const nextModifiedBy = curRun.modifiedBy?.includes(persona.name)
+    ? curRun.modifiedBy
+    : [...(curRun.modifiedBy ?? []), persona.name];
+
   return {
     state: {
       ...state,
@@ -182,6 +188,7 @@ export function setEmployeeLopTransition(
         ...state.payrollByTenant,
         [tenantId]: {
           ...curRun,
+          modifiedBy: nextModifiedBy,
           lopDaysByEmployee: {
             ...curRun.lopDaysByEmployee,
             [employeeId]: safeLop,
@@ -281,6 +288,20 @@ export function advancePayrollStageTransition(
     };
   }
 
+  // Enforce maker/checker separation of duties: preparer or prior modifier cannot approve own run
+  if (
+    nextStage === 'REVIEWED' &&
+    (cur.calculatedBy === persona.name || cur.modifiedBy?.includes(persona.name))
+  ) {
+    return {
+      state,
+      ok: false,
+      title: 'Maker-checker separation required',
+      detail:
+        'A user who calculated or modified this payroll cycle cannot approve the same run. Switch to an independent Payroll Reviewer.',
+    };
+  }
+
   const allowed =
     (nextStage === 'DRAFT' && canReopenPayrollToDraft(curStage, canMakePayroll)) ||
     (nextStage === 'CALCULATED' && curStage === 'DRAFT' && canMakePayroll) ||
@@ -309,6 +330,7 @@ export function advancePayrollStageTransition(
         : nextStage === 'CALCULATED'
           ? persona.name
           : cur.calculatedBy,
+    modifiedBy: nextStage === 'DRAFT' ? [] : cur.modifiedBy,
     reviewedBy:
       nextStage === 'DRAFT'
         ? undefined

@@ -143,6 +143,7 @@ export interface PayrollRunState {
   stage: PayrollStage;
   lastUpdated: string;
   calculatedBy?: string;
+  modifiedBy?: string[];
   reviewedBy?: string;
   lockedBy?: string;
   exportedAt?: string;

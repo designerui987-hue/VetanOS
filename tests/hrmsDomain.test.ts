@@ -14,6 +14,7 @@ import {
   decideLeaveTransition,
   decideRegularizationTransition,
   deduplicateAttendance,
+  getRoleCapabilities,
   getRoleScopedPendingQueue,
   getVisibleNotifications,
   markAllNotificationsReadTransition,
@@ -139,6 +140,58 @@ describe('1. Payroll maker-checker protection & stage restrictions', () => {
     assert.equal(base.professionalTax, 200);
     assert.ok(withLop.lopDeduction > 0);
     assert.ok(withLop.netPay < base.netPay);
+  });
+
+  it('blocks SUPER_ADMIN self-approval when they calculated or modified a run and scopes payroll.view_all strictly by RBAC', () => {
+    // Only SUPER_ADMIN, PAYROLL_ADMIN, and PAYROLL_REVIEWER have payroll.view_all
+    assert.equal(getRoleCapabilities(superAdmin).canViewAllPayroll, true);
+    assert.equal(getRoleCapabilities(payrollAdmin).canViewAllPayroll, true);
+    assert.equal(getRoleCapabilities(payrollReviewer).canViewAllPayroll, true);
+    assert.equal(getRoleCapabilities(hrAdmin).canViewAllPayroll, false);
+    assert.equal(getRoleCapabilities(manager).canViewAllPayroll, false);
+    assert.equal(getRoleCapabilities(employee).canViewAllPayroll, false);
+
+    // SUPER_ADMIN reopens to DRAFT, calculates cycle, then attempts to approve own run -> blocked
+    let state = createInitialSeedData(FIXED_DATE);
+    state = advancePayrollStageTransition(state, superAdmin, 'DRAFT', '11 Dec 2026, 11:00 IST').state;
+    const calcRes = advancePayrollStageTransition(
+      state,
+      superAdmin,
+      'CALCULATED',
+      '11 Dec 2026, 11:05 IST'
+    );
+    assert.equal(calcRes.ok, true);
+    state = calcRes.state;
+
+    const selfApprove = advancePayrollStageTransition(
+      state,
+      superAdmin,
+      'REVIEWED',
+      '11 Dec 2026, 11:10 IST'
+    );
+    assert.equal(selfApprove.ok, false);
+
+    // An independent Payroll Reviewer CAN approve the run calculated by SUPER_ADMIN
+    const independentApprove = advancePayrollStageTransition(
+      state,
+      payrollReviewer,
+      'REVIEWED',
+      '11 Dec 2026, 11:12 IST'
+    );
+    assert.equal(independentApprove.ok, true);
+
+    // Modifying LOP on a CALCULATED run also blocks that modifier from approving the same run
+    let modState = createInitialSeedData(FIXED_DATE);
+    const lopBySuper = setEmployeeLopTransition(modState, superAdmin, 'emp-6', 1);
+    assert.equal(lopBySuper.ok, true);
+    modState = lopBySuper.state;
+    const approveAfterModify = advancePayrollStageTransition(
+      modState,
+      superAdmin,
+      'REVIEWED',
+      '11 Dec 2026, 11:15 IST'
+    );
+    assert.equal(approveAfterModify.ok, false);
   });
 });
 

@@ -606,6 +606,31 @@ describe('VetanOS TASK 04.1 — Role-Based Access Control (RBAC) Foundation', ()
     });
     assert.equal(recalcLocked.allowed, false);
     assert.equal(recalcLocked.reasonCode, 'PAYROLL_IMMUTABLE');
+
+    // Principal integrity & tenant isolation must fail closed BEFORE role-specific checker messages
+    const suspendedReviewerPrepare = evaluatePayrollMakerChecker(
+      makeLivePrincipal({ uid: 'uid-rev-susp', role: 'PAYROLL_REVIEWER', status: 'SUSPENDED' }),
+      'prepare',
+      { runId: 'run-2026-12', tenantId: 'meridian-cloud', stage: 'DRAFT', environment: 'live' }
+    );
+    assert.equal(suspendedReviewerPrepare.allowed, false);
+    assert.equal(suspendedReviewerPrepare.reasonCode, 'ACCOUNT_SUSPENDED');
+
+    const unverifiedReviewerPrepare = evaluatePayrollMakerChecker(
+      makeLivePrincipal({ uid: 'uid-rev-unver', role: 'PAYROLL_REVIEWER', emailVerified: false }),
+      'prepare',
+      { runId: 'run-2026-12', tenantId: 'meridian-cloud', stage: 'DRAFT', environment: 'live' }
+    );
+    assert.equal(unverifiedReviewerPrepare.allowed, false);
+    assert.equal(unverifiedReviewerPrepare.reasonCode, 'EMAIL_UNVERIFIED');
+
+    const crossTenantReviewerPrepare = evaluatePayrollMakerChecker(
+      makeLivePrincipal({ uid: 'uid-rev-other', role: 'PAYROLL_REVIEWER', tenantId: 'apex-fintech' }),
+      'prepare',
+      { runId: 'run-2026-12', tenantId: 'meridian-cloud', stage: 'DRAFT', environment: 'live' }
+    );
+    assert.equal(crossTenantReviewerPrepare.allowed, false);
+    assert.equal(crossTenantReviewerPrepare.reasonCode, 'CROSS_TENANT_DENIED');
   });
 
   it('9. Fails closed for INACTIVE, SUSPENDED, malformed status, and unverified email accounts', () => {

@@ -20,12 +20,15 @@ import {
   sanitizeAuditMetadata,
 } from '../functions/src/rbac';
 import {
+  ProvisioningError,
   StoredUserProfileRecord,
   executeProvisionEmployeeAccount,
   executeUpdateEmployeeAccountStatus,
 } from '../functions/src/provisioningCore';
+import { executeAuthorizePayrollTransition } from '../functions/src/payrollAuthorizationCore';
 import { buildDemoRbacPrincipal, buildLiveRbacPrincipal } from '../src/rbac';
 import { PERSONAS } from '../src/data/vetanosSeed';
+import { resolveInitialDatasetForMode } from '../src/state/useHrmsStore';
 
 function makeLivePrincipal(overrides: Partial<TrustedAuthPrincipal> = {}): TrustedAuthPrincipal {
   return {
@@ -794,5 +797,297 @@ describe('VetanOS TASK 04.1 — Role-Based Access Control (RBAC) Foundation', ()
     assert.equal(emittedEvents[1].eventType, 'user.status_changed');
     assert.equal(emittedEvents[1].metadata.previousStatus, 'ACTIVE');
     assert.equal(emittedEvents[1].metadata.nextStatus, 'SUSPENDED');
+  });
+
+  it('12. Enforces backend payroll maker/checker authorization (blocks preparer and prior modifier) and records audit events', async () => {
+    const profiles = new Map<string, StoredUserProfileRecord>([
+      [
+        'uid-maker',
+        {
+          uid: 'uid-maker',
+          email: 'maker@meridiancloud.in',
+          displayName: 'Payroll Maker',
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-301',
+          role: 'PAYROLL_ADMIN',
+          status: 'ACTIVE',
+        },
+      ],
+      [
+        'uid-checker',
+        {
+          uid: 'uid-checker',
+          email: 'checker@meridiancloud.in',
+          displayName: 'Payroll Checker',
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-302',
+          role: 'PAYROLL_REVIEWER',
+          status: 'ACTIVE',
+        },
+      ],
+      [
+        'uid-super',
+        {
+          uid: 'uid-super',
+          email: 'super@meridiancloud.in',
+          displayName: 'Tenant Super Admin',
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-300',
+          role: 'SUPER_ADMIN',
+          status: 'ACTIVE',
+        },
+      ],
+      [
+        'uid-suspended-checker',
+        {
+          uid: 'uid-suspended-checker',
+          email: 'susp@meridiancloud.in',
+          displayName: 'Suspended Checker',
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-303',
+          role: 'PAYROLL_REVIEWER',
+          status: 'SUSPENDED',
+        },
+      ],
+    ]);
+
+    const emittedAudit: AuditEventRecord[] = [];
+    const runs = new Map([
+      [
+        'run-meridian-clean',
+        {
+          runId: 'run-meridian-clean',
+          tenantId: 'meridian-cloud',
+          stage: 'CALCULATED' as const,
+          preparedByUid: 'uid-maker',
+          modifiedByUids: ['uid-maker'],
+        },
+      ],
+      [
+        'run-meridian-checker-modified',
+        {
+          runId: 'run-meridian-checker-modified',
+          tenantId: 'meridian-cloud',
+          stage: 'CALCULATED' as const,
+          preparedByUid: 'uid-maker',
+          modifiedByUids: ['uid-maker', 'uid-checker'],
+        },
+      ],
+      [
+        'run-meridian-super-prepared',
+        {
+          runId: 'run-meridian-super-prepared',
+          tenantId: 'meridian-cloud',
+          stage: 'CALCULATED' as const,
+          preparedByUid: 'uid-super',
+          modifiedByUids: ['uid-super'],
+        },
+      ],
+      [
+        'run-apex-other-tenant',
+        {
+          runId: 'run-apex-other-tenant',
+          tenantId: 'apex-fintech',
+          stage: 'CALCULATED' as const,
+          preparedByUid: 'uid-apex-maker',
+        },
+      ],
+    ]);
+
+    const deps = {
+      getUserProfile: async (uid: string) => profiles.get(uid) ?? null,
+      getPayrollRun: async (runId: string) => runs.get(runId) ?? null,
+      onAuditEvent: (evt: AuditEventRecord) => {
+        emittedAudit.push(evt);
+      },
+    };
+
+    // 1. Independent checker approves clean run -> ALLOWED + SUCCESS audit event recorded
+    const approved = await executeAuthorizePayrollTransition(
+      { uid: 'uid-checker', email: 'checker@meridiancloud.in', emailVerified: true },
+      { runId: 'run-meridian-clean', action: 'approve' },
+      deps
+    );
+    assert.equal(approved.decision.allowed, true);
+    assert.equal(approved.decision.nextStage, 'REVIEWED');
+    assert.equal(approved.auditEvent?.eventType, 'payroll.approved');
+    assert.equal(approved.auditEvent?.outcome, 'SUCCESS');
+    assert.equal(approved.auditEvent?.actor.uid, 'uid-checker');
+
+    // 2. Reviewer who previously modified the run CANNOT approve it -> DENIED + DENIED audit event
+    await assert.rejects(
+      () =>
+        executeAuthorizePayrollTransition(
+          { uid: 'uid-checker', email: 'checker@meridiancloud.in', emailVerified: true },
+          { runId: 'run-meridian-checker-modified', action: 'approve' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    assert.equal(emittedAudit[emittedAudit.length - 1].outcome, 'DENIED');
+    assert.equal(emittedAudit[emittedAudit.length - 1].metadata.reasonCode, 'SELF_APPROVAL_PROHIBITED');
+
+    // 3. SUPER_ADMIN who prepared the run CANNOT self-approve -> DENIED
+    await assert.rejects(
+      () =>
+        executeAuthorizePayrollTransition(
+          { uid: 'uid-super', email: 'super@meridiancloud.in', emailVerified: true },
+          { runId: 'run-meridian-super-prepared', action: 'approve' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+
+    // 4. SUPER_ADMIN CANNOT approve a run belonging to another tenant -> CROSS_TENANT_DENIED
+    await assert.rejects(
+      () =>
+        executeAuthorizePayrollTransition(
+          { uid: 'uid-super', email: 'super@meridiancloud.in', emailVerified: true },
+          { runId: 'run-apex-other-tenant', action: 'approve' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    assert.equal(emittedAudit[emittedAudit.length - 1].metadata.reasonCode, 'CROSS_TENANT_DENIED');
+
+    // 5. SUSPENDED checker and unverified email are rejected before payroll authorization
+    await assert.rejects(
+      () =>
+        executeAuthorizePayrollTransition(
+          { uid: 'uid-suspended-checker', email: 'susp@meridiancloud.in', emailVerified: true },
+          { runId: 'run-meridian-clean', action: 'approve' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    await assert.rejects(
+      () =>
+        executeAuthorizePayrollTransition(
+          { uid: 'uid-checker', email: 'checker@meridiancloud.in', emailVerified: false },
+          { runId: 'run-meridian-clean', action: 'approve' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+  });
+
+  it('13. Rejects client attempts to spoof role, tenant, status, or permission claims and verifies Live/Demo dataset isolation', async () => {
+    const profiles = new Map<string, StoredUserProfileRecord>([
+      [
+        'uid-emp-spoof',
+        {
+          uid: 'uid-emp-spoof',
+          email: 'emp@meridiancloud.in',
+          displayName: 'Regular Employee',
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-401',
+          role: 'EMPLOYEE',
+          status: 'ACTIVE',
+        },
+      ],
+      [
+        'uid-hr-meridian',
+        {
+          uid: 'uid-hr-meridian',
+          email: 'hr@meridiancloud.in',
+          displayName: 'HR Admin',
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-402',
+          role: 'HR_ADMIN',
+          status: 'ACTIVE',
+        },
+      ],
+    ]);
+
+    // Malicious EMPLOYEE sends forged callerRole / permissions / tenantId inside payroll payload -> DENIED
+    const forgedPayrollPayload = {
+      runId: 'run-1',
+      action: 'approve' as const,
+      callerRole: 'PAYROLL_REVIEWER',
+      role: 'SUPER_ADMIN',
+      tenantId: 'meridian-cloud',
+      status: 'ACTIVE',
+      permissions: ['payroll.approve'],
+    };
+
+    await assert.rejects(
+      () =>
+        executeAuthorizePayrollTransition(
+          { uid: 'uid-emp-spoof', email: 'emp@meridiancloud.in', emailVerified: true },
+          forgedPayrollPayload,
+          {
+            getUserProfile: async (uid) => profiles.get(uid) ?? null,
+            getPayrollRun: async () => ({
+              runId: 'run-1',
+              tenantId: 'meridian-cloud',
+              stage: 'CALCULATED',
+              preparedByUid: 'uid-maker',
+            }),
+          }
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+
+    // Malicious EMPLOYEE sends forged role/tenantId to provisioning Cloud Function -> DENIED
+    await assert.rejects(
+      () =>
+        executeProvisionEmployeeAccount(
+          { uid: 'uid-emp-spoof', email: 'emp@meridiancloud.in', emailVerified: true },
+          {
+            email: 'injected@meridiancloud.in',
+            displayName: 'Injected User',
+            employeeId: 'emp-999',
+            role: 'SUPER_ADMIN',
+            tenantId: 'meridian-cloud',
+            ...({ callerRole: 'SUPER_ADMIN', permissions: ['administration.provision_users'] } as Record<
+              string,
+              unknown
+            >),
+          },
+          {
+            getCallerProfile: async (uid) => profiles.get(uid) ?? null,
+            createAuthUser: async () => {
+              throw new Error('Should never reach createAuthUser for spoofed EMPLOYEE');
+            },
+            deleteAuthUser: async () => undefined,
+            writeUserProfile: async () => undefined,
+            generateInitialPassword: () => 'UnusedPass123!',
+          }
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+
+    // HR_ADMIN attempting to spoof cross-tenant provisioning into apex-fintech -> DENIED
+    await assert.rejects(
+      () =>
+        executeProvisionEmployeeAccount(
+          { uid: 'uid-hr-meridian', email: 'hr@meridiancloud.in', emailVerified: true },
+          {
+            email: 'cross@apexfintech.in',
+            displayName: 'Cross Tenant User',
+            employeeId: 'emp-888',
+            role: 'EMPLOYEE',
+            tenantId: 'apex-fintech',
+          },
+          {
+            getCallerProfile: async (uid) => profiles.get(uid) ?? null,
+            createAuthUser: async () => {
+              throw new Error('Should never reach createAuthUser cross-tenant');
+            },
+            deleteAuthUser: async () => undefined,
+            writeUserProfile: async () => undefined,
+            generateInitialPassword: () => 'UnusedPass123!',
+          }
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+
+    // Live Workspace NEVER loads seeded demo employees, attendance, leave, or payroll records
+    const liveDataset = resolveInitialDatasetForMode('live');
+    assert.equal(liveDataset.employees.length, 0);
+    assert.equal(liveDataset.attendance.length, 0);
+    assert.equal(liveDataset.leaveRequests.length, 0);
+    assert.equal(liveDataset.notifications.length, 0);
+    assert.deepEqual(liveDataset.payrollByTenant, {});
   });
 });

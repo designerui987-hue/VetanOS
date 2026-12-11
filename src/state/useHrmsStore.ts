@@ -40,6 +40,7 @@ import {
   getRoleCapabilities,
   getRoleScopedPendingQueue,
   getVisibleNotifications,
+  isInReportingSubtree,
   isPayrollImmutable,
   isPayrollInputsEditable,
   markAllNotificationsReadTransition,
@@ -49,6 +50,7 @@ import {
   toggleEmployeeTaxRegimeTransition,
   validateRegularizationInput,
 } from './hrmsDomain';
+import { roleHasPermission } from '../rbac';
 
 export {
   addDaysIsoIst,
@@ -393,12 +395,14 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     [pushToast, sessionMode]
   );
 
-  // Role capabilities (client-side UI helpers; Firestore rules enforce server-side security)
+  // Role capabilities derived from centralized RBAC permission matrix
   const {
     canManagePeople,
     canApproveLeave,
     canMakePayroll,
     canReviewPayroll,
+    canLockPayroll,
+    canExportPayroll,
     isEmployeeSelfService,
   } = useMemo(() => getRoleCapabilities(persona), [persona]);
 
@@ -509,10 +513,19 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
 
   const canViewCompensation = useCallback(
     (employeeId: string) => {
-      if (canManagePeople || canMakePayroll || canReviewPayroll) return true;
-      return Boolean(persona.employeeId && persona.employeeId === employeeId);
+      if (roleHasPermission(persona.role, 'compensation.view_all')) return true;
+      if (
+        roleHasPermission(persona.role, 'compensation.view_team') &&
+        isInReportingSubtree(allTenantEmployees, persona.employeeId, employeeId)
+      ) {
+        return true;
+      }
+      return (
+        roleHasPermission(persona.role, 'compensation.view_own') &&
+        Boolean(persona.employeeId && persona.employeeId === employeeId)
+      );
     },
-    [canMakePayroll, canManagePeople, canReviewPayroll, persona.employeeId]
+    [allTenantEmployees, persona.employeeId, persona.role]
   );
 
   const canApproveForEmployee = useCallback(
@@ -762,6 +775,8 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     canApproveLeave,
     canMakePayroll,
     canReviewPayroll,
+    canLockPayroll,
+    canExportPayroll,
     isEmployeeSelfService,
     canViewCompensation,
     canApproveForEmployee,

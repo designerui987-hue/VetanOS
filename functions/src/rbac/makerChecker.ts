@@ -23,6 +23,8 @@ export interface PayrollRunSecurityContext {
   stage: PayrollRunStage;
   /** UID of the maker who prepared/calculated/submitted this payroll run. */
   preparedByUid?: string;
+  /** UIDs of any users who modified inputs or calculations on this payroll run. */
+  modifiedByUids?: readonly string[];
   /** UID of the checker who reviewed/approved this payroll run. */
   approvedByUid?: string;
   /** Target environment (`live` or `demo_preview`). */
@@ -56,6 +58,11 @@ const ACTION_PERMISSION_MAP: Readonly<Record<PayrollMakerCheckerAction, Permissi
   export: 'payroll.export',
 };
 
+function hasActorModifiedRun(actorUid: string, run: PayrollRunSecurityContext): boolean {
+  if (!Array.isArray(run.modifiedByUids)) return false;
+  return run.modifiedByUids.some((uid) => typeof uid === 'string' && uid.trim() === actorUid);
+}
+
 /**
  * Trusted payroll maker/checker security evaluator.
  *
@@ -63,15 +70,16 @@ const ACTION_PERMISSION_MAP: Readonly<Record<PayrollMakerCheckerAction, Permissi
  * 1. Strict tenant isolation and active verified principal checks (delegated to `authorizeAction`).
  * 2. Explicit action-level permission checks (`payroll.prepare`, `payroll.calculate`,
  *    `payroll.submit_for_review`, `payroll.review`, `payroll.approve`, `payroll.lock`, `payroll.export`).
- * 3. Maker/checker self-approval prohibition: the user who prepared/calculated a payroll run
- *    (`preparedByUid`) can NEVER review or approve their own run — even if they hold `SUPER_ADMIN`.
+ * 3. Maker/checker self-approval prohibition: any user who prepared (`preparedByUid`) OR
+ *    modified (`modifiedByUids`) a payroll run can NEVER review or approve that same run —
+ *    even if they hold `PAYROLL_REVIEWER` or `SUPER_ADMIN`.
  * 4. Reviewer modification prohibition: a reviewer (`PAYROLL_REVIEWER`) cannot prepare,
  *    calculate, or modify payroll inputs/calculations.
  * 5. Stage immutability & transition guards:
  *    - `prepare` / `calculate`: allowed only in `DRAFT` or `CALCULATED` (blocked once `REVIEWED`, `LOCKED`, or `EXPORTED`).
  *    - `submit_for_review`: allowed only from `CALCULATED`.
- *    - `review` / `approve`: allowed only from `CALCULATED` with a known different `preparedByUid`.
- *    - `lock`: requires `payroll.lock`, `stage === 'REVIEWED'`, and an existing `approvedByUid`.
+ *    - `review` / `approve`: allowed only from `CALCULATED` with a known different `preparedByUid` and no prior modification by the actor.
+ *    - `lock`: requires `payroll.lock`, `stage === 'REVIEWED'`, and an independent `approvedByUid`.
  *    - `export`: requires `payroll.export` and `stage === 'LOCKED' || stage === 'EXPORTED'`.
  */
 export function evaluatePayrollMakerChecker(
@@ -202,12 +210,12 @@ export function evaluatePayrollMakerChecker(
       }
 
       // Unconditional self-approval prohibition (applies to ALL roles including SUPER_ADMIN)
-      if (preparerUid === principal.uid) {
+      if (preparerUid === principal.uid || hasActorModifiedRun(principal.uid, run)) {
         return {
           allowed: false,
           reasonCode: 'SELF_APPROVAL_PROHIBITED',
           message:
-            'Maker/checker violation: the user who prepared this payroll run cannot review or approve their own payroll run.',
+            'Maker/checker violation: a user who prepared or modified this payroll run cannot review or approve the same run.',
           requiredPermission,
         };
       }
@@ -244,12 +252,15 @@ export function evaluatePayrollMakerChecker(
         };
       }
 
-      if (run.preparedByUid && run.preparedByUid === approverUid) {
+      if (
+        (run.preparedByUid && run.preparedByUid.trim() === approverUid) ||
+        hasActorModifiedRun(approverUid, run)
+      ) {
         return {
           allowed: false,
           reasonCode: 'SELF_APPROVAL_PROHIBITED',
           message:
-            'Payroll run cannot be locked because preparer and approver identities are identical.',
+            'Payroll run cannot be locked because the recorded approver also prepared or modified the run.',
           requiredPermission,
         };
       }

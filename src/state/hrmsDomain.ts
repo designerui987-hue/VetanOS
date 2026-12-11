@@ -18,6 +18,7 @@ import {
   isValidTimeHHmm,
   parseTimeToMinutes,
 } from '../utils/istDate';
+import { roleHasPermission } from '../rbac';
 
 export interface DomainTransitionResult {
   state: SeedDataset;
@@ -32,16 +33,20 @@ export interface RoleCapabilities {
   canApproveLeave: boolean;
   canMakePayroll: boolean;
   canReviewPayroll: boolean;
+  canLockPayroll: boolean;
+  canExportPayroll: boolean;
   isEmployeeSelfService: boolean;
 }
 
 export function getRoleCapabilities(persona: Persona): RoleCapabilities {
   return {
-    canManagePeople: ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role),
-    canApproveLeave: ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'].includes(persona.role),
-    canMakePayroll: ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_ADMIN'].includes(persona.role),
-    canReviewPayroll: ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_REVIEWER'].includes(persona.role),
-    isEmployeeSelfService: persona.role === 'EMPLOYEE',
+    canManagePeople: roleHasPermission(persona.role, 'people.create'),
+    canApproveLeave: roleHasPermission(persona.role, 'leave.approve'),
+    canMakePayroll: roleHasPermission(persona.role, 'payroll.prepare'),
+    canReviewPayroll: roleHasPermission(persona.role, 'payroll.approve'),
+    canLockPayroll: roleHasPermission(persona.role, 'payroll.lock'),
+    canExportPayroll: roleHasPermission(persona.role, 'payroll.export'),
+    isEmployeeSelfService: !roleHasPermission(persona.role, 'people.view_directory'),
   };
 }
 
@@ -94,10 +99,13 @@ export function canApproveEmployee(
 ): boolean {
   const target = tenantEmployees.find((e) => e.id === employeeId && e.tenantId === persona.tenantId);
   if (!target) return false;
-  if (['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role)) {
+  if (!roleHasPermission(persona.role, 'leave.approve')) {
+    return false;
+  }
+  if (roleHasPermission(persona.role, 'leave.view_all')) {
     return true;
   }
-  if (persona.role === 'MANAGER') {
+  if (roleHasPermission(persona.role, 'leave.view_team')) {
     return isInReportingSubtree(tenantEmployees, persona.employeeId, employeeId);
   }
   return false;
@@ -248,7 +256,8 @@ export function advancePayrollStageTransition(
   nextStage: PayrollStage,
   stamp: string
 ): DomainTransitionResult {
-  const { canMakePayroll, canReviewPayroll } = getRoleCapabilities(persona);
+  const { canMakePayroll, canReviewPayroll, canLockPayroll, canExportPayroll } =
+    getRoleCapabilities(persona);
   const tenantId = persona.tenantId;
   const cur = state.payrollByTenant[tenantId];
   if (!cur) {
@@ -276,10 +285,10 @@ export function advancePayrollStageTransition(
     (nextStage === 'DRAFT' && canReopenPayrollToDraft(curStage, canMakePayroll)) ||
     (nextStage === 'CALCULATED' && curStage === 'DRAFT' && canMakePayroll) ||
     (nextStage === 'REVIEWED' && curStage === 'CALCULATED' && canReviewPayroll) ||
-    (nextStage === 'LOCKED' && curStage === 'REVIEWED' && canMakePayroll) ||
+    (nextStage === 'LOCKED' && curStage === 'REVIEWED' && canLockPayroll) ||
     (nextStage === 'EXPORTED' &&
       (curStage === 'LOCKED' || curStage === 'EXPORTED') &&
-      (canMakePayroll || canReviewPayroll));
+      canExportPayroll);
 
   if (!allowed) {
     return {
@@ -352,9 +361,9 @@ export function isNotificationVisibleToPersona(
 ): boolean {
   if (n.tenantId !== persona.tenantId) return false;
 
-  // Employees ONLY see notifications explicitly addressed to their own employeeId.
+  // Employees (self-service only) see ONLY notifications explicitly addressed to their own employeeId.
   // Tenant-level and legacy notifications without recipientEmployeeId are never shown to Employees.
-  if (persona.role === 'EMPLOYEE') {
+  if (!roleHasPermission(persona.role, 'people.view_directory')) {
     return Boolean(persona.employeeId && n.recipientEmployeeId === persona.employeeId);
   }
 
@@ -364,16 +373,16 @@ export function isNotificationVisibleToPersona(
   }
 
   // Tenant-scoped operational notifications (no recipientEmployeeId):
-  if (['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role)) {
+  if (roleHasPermission(persona.role, 'people.create')) {
     return true;
   }
 
-  if (persona.role === 'PAYROLL_ADMIN' || persona.role === 'PAYROLL_REVIEWER') {
+  if (roleHasPermission(persona.role, 'payroll.view_all')) {
     if (n.audience) return n.audience.includes('PAYROLL');
     return n.module === 'payroll';
   }
 
-  if (persona.role === 'MANAGER') {
+  if (roleHasPermission(persona.role, 'leave.view_team')) {
     const audienceOk = n.audience
       ? n.audience.includes('MANAGER')
       : n.module === 'leave' || n.module === 'attendance';
@@ -443,10 +452,16 @@ export function getRoleScopedPendingQueue(
 
   const inScope = (employeeId: string, entityId: string) => {
     const entityMatches = entityFilter === 'ALL' || entityId === entityFilter;
-    if (['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role)) {
+    if (
+      roleHasPermission(persona.role, 'leave.approve') &&
+      roleHasPermission(persona.role, 'leave.view_all')
+    ) {
       return entityMatches;
     }
-    if (persona.role === 'MANAGER') {
+    if (
+      roleHasPermission(persona.role, 'leave.approve') &&
+      roleHasPermission(persona.role, 'leave.view_team')
+    ) {
       const isSelf = Boolean(persona.employeeId && employeeId === persona.employeeId);
       if (isSelf) return true;
       return entityMatches && isInReportingSubtree(tenantEmployees, persona.employeeId, employeeId);

@@ -11,7 +11,8 @@ All RBAC roles, permission identifiers, role-permission mappings, authorization 
 | `functions/src/rbac/permissions.ts` | Canonical 7 `RoleCode` values, 7 `RbacModule` values, 45 explicit action-level `Permission` identifiers, and `MODULE_ACCESS_PERMISSIONS` |
 | `functions/src/rbac/policy.ts` | Authoritative `ROLE_PERMISSION_MATRIX` and `ASSIGNABLE_ROLES_BY_CALLER` hierarchy |
 | `functions/src/rbac/evaluator.ts` | Centralized `authorizeAction`, `authorizeAccountManagementAction`, `canAccessModule`, `getAccessibleModules`, and `validatePrincipalIntegrity` |
-| `functions/src/rbac/makerChecker.ts` | Trusted `evaluatePayrollMakerChecker` enforcing separation of duties and payroll stage immutability |
+| `functions/src/rbac/makerChecker.ts` | Trusted `evaluatePayrollMakerChecker` enforcing separation of duties (preparer or prior modifier cannot approve) and payroll stage immutability |
+| `functions/src/payrollAuthorizationCore.ts` | Server-side `executeAuthorizePayrollTransition` verifying Firebase Auth UID against Firestore `/users/{uid}`, ignoring client claims, enforcing maker/checker, and emitting sanitized audit events |
 | `functions/src/rbac/auditEvents.ts` | Extensible `AuditEventRecord` schema and `createSafeAuditEvent` / `sanitizeAuditMetadata` credential-stripping builder |
 | `src/rbac/index.ts` | Frontend re-export barrel + `buildLiveRbacPrincipal` and `buildDemoRbacPrincipal` |
 | `src/hooks/useRbac.ts` | React hook deriving Live permissions strictly from verified Firebase Auth + Firestore `/users/{uid}` profile (and isolating Demo Preview permissions) |

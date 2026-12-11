@@ -74,7 +74,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
   const isInputsReadOnly = !store.payrollInputsEditable;
   const isImmutable = store.payrollImmutable;
   const canEditPayrollInputs = store.canMakePayroll && store.payrollInputsEditable;
-  const canExportBankCsv = store.canMakePayroll || store.canReviewPayroll;
+  const canExportBankCsv = store.canExportPayroll;
 
   // Identify matching persona in active tenant or explain read-only/immutable payroll stages
   const roleGuidance = useMemo(() => {
@@ -90,9 +90,9 @@ export function PayrollModule({ store }: PayrollModuleProps) {
     if (stage === 'DRAFT' && !store.canMakePayroll) {
       const target =
         PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
-        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'TENANT_ADMIN');
+        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'SUPER_ADMIN');
       return {
-        message: `Stage 01 (Calculate Cycle) requires Payroll Admin or Admin permissions. Currently viewing as ${store.persona.roleLabel}.`,
+        message: `Stage 01 (Calculate Cycle) requires Payroll Admin or Super Admin permissions. Currently viewing as ${store.persona.roleLabel}.`,
         switchTarget: target,
       };
     }
@@ -101,15 +101,15 @@ export function PayrollModule({ store }: PayrollModuleProps) {
         PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_REVIEWER') ??
         PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'SUPER_ADMIN');
       return {
-        message: `Maker-checker control active: Stage 02 (Checker Review) must be verified by a Payroll Reviewer or Super Admin.`,
+        message: `Maker-checker control active: Stage 02 (Checker Review) must be verified by an independent Payroll Reviewer or Super Admin.`,
         switchTarget: target,
       };
     }
     if (stage === 'REVIEWED') {
-      if (!store.canMakePayroll) {
+      if (!store.canLockPayroll) {
         const target =
           PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
-          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'TENANT_ADMIN');
+          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'SUPER_ADMIN');
         return {
           message:
             'Checker review approved — LOP days and tax regimes are read-only. Stage 03 (Lock Payroll Cycle) or reopening to Draft requires Payroll Admin permissions.',
@@ -126,9 +126,9 @@ export function PayrollModule({ store }: PayrollModuleProps) {
       if (!canExportBankCsv) {
         const target =
           PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
-          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_REVIEWER');
+          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'SUPER_ADMIN');
         return {
-          message: `Payroll cycle is ${stage.toLowerCase()} and immutable. Stage 04 (Bank Advice CSV Export) is restricted to Payroll Admin, Payroll Reviewer, or Super Admin roles.`,
+          message: `Payroll cycle is ${stage.toLowerCase()} and immutable. Stage 04 (Bank Advice CSV Export) is restricted to roles with payroll.export authorization (Payroll Admin or Super Admin).`,
           switchTarget: target,
         };
       }
@@ -141,6 +141,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
   }, [
     canExportBankCsv,
     isInputsReadOnly,
+    store.canLockPayroll,
     store.canMakePayroll,
     store.canReviewPayroll,
     store.isEmployeeSelfService,
@@ -249,7 +250,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
                 {store.payrollRun.stage === 'REVIEWED' && (
                   <button
                     type="button"
-                    disabled={!store.canMakePayroll}
+                    disabled={!store.canLockPayroll}
                     onClick={() => store.advancePayrollStage('LOCKED')}
                     className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
                   >

@@ -577,18 +577,18 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
     // HR_ADMIN DENIED modifying another HR_ADMIN, TENANT_ADMIN, or SUPER_ADMIN
     await assertFails(
       hrDb.collection('users').doc('uid-m-hr2').update({
-        status: 'INACTIVE',
+        displayName: 'Unauthorized Peer Edit',
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
     await assertFails(
       hrDb.collection('users').doc('uid-m-tadmin').update({
-        status: 'INACTIVE',
+        displayName: 'Unauthorized Higher-Role Edit',
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
 
-    // TENANT_ADMIN ALLOWED creating HR_ADMIN and deactivating an HR_ADMIN in same tenant
+    // TENANT_ADMIN ALLOWED creating HR_ADMIN and editing permitted profile fields of an HR_ADMIN in same tenant
     await assertSucceeds(
       tAdminDb.collection('users').doc('uid-m-new-hr').set({
         uid: 'uid-m-new-hr',
@@ -604,7 +604,8 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
     );
     await assertSucceeds(
       tAdminDb.collection('users').doc('uid-m-hr2').update({
-        status: 'INACTIVE',
+        displayName: 'Pooja Verma (Lead)',
+        employeeId: 'emp-11B',
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
@@ -625,7 +626,108 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
     );
     await assertFails(
       tAdminDb.collection('users').doc('uid-m-super').update({
+        displayName: 'Unauthorized Super Edit',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+  });
+
+  it('11. Blocks direct client-side account status changes for all roles while preserving authorized profile, role, and employeeId edits', async () => {
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const hrDb = testEnv
+      .authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const tAdminDb = testEnv
+      .authenticatedContext('uid-m-tadmin', {
+        email: 'tadmin@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const superDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    // 1. HR_ADMIN cannot directly modify an employee's status
+    await assertFails(
+      hrDb.collection('users').doc('uid-m-emp').update({
         status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // 2. TENANT_ADMIN cannot directly modify an employee's or HR_ADMIN's status
+    await assertFails(
+      tAdminDb.collection('users').doc('uid-m-emp').update({
+        status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertFails(
+      tAdminDb.collection('users').doc('uid-m-hr2').update({
+        status: 'SUSPENDED',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // 3. SUPER_ADMIN cannot directly modify an employee's status via client SDK
+    await assertFails(
+      superDb.collection('users').doc('uid-m-emp').update({
+        status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // 4. Employees cannot modify their own status
+    await assertFails(
+      empDb.collection('users').doc('uid-m-emp').update({
+        status: 'INACTIVE',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // 5 & 6. Authorized HR/Admin profile editing, employeeId, and role updates remain functional
+    await assertSucceeds(
+      hrDb.collection('users').doc('uid-m-emp').update({
+        displayName: 'Vikram Iyer (Engineering)',
+        employeeId: 'emp-505',
+        role: 'MANAGER',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      tAdminDb.collection('users').doc('uid-m-emp2').update({
+        displayName: 'Divya Menon (HR)',
+        employeeId: 'emp-606',
+        role: 'HR_ADMIN',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      superDb.collection('users').doc('uid-m-hr2').update({
+        displayName: 'Pooja Verma (Tenant Admin)',
+        employeeId: 'emp-707',
+        role: 'TENANT_ADMIN',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+
+    // 7. Cross-tenant modifications remain strictly denied even for permitted fields
+    await assertFails(
+      superDb.collection('users').doc('uid-a-admin').update({
+        displayName: 'Cross Tenant Edit',
+        employeeId: 'emp-999',
+        role: 'EMPLOYEE',
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );

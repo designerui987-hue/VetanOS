@@ -488,6 +488,13 @@ export async function executeUpdateEmployeeAccountStatus(
     );
   }
 
+  if (!isValidAccountStatus(targetProfile.status)) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'The target employee profile has a malformed or unsupported existing account status.'
+    );
+  }
+
   // Strict tenant isolation
   if (targetProfile.tenantId !== callerProfile.tenantId) {
     throw new ProvisioningError(

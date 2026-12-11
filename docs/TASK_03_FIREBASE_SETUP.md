@@ -95,7 +95,9 @@ Synchronizes Firebase Authentication (`disabled`) and Firestore `/users/{uid}` (
 **Authorization, Failure & Rollback Guarantees:**
 - Caller identity is verified on the server: valid callable UID, verified `email_verified === true`, valid token email matching stored profile email after `trim().toLowerCase()`, matching stored UID, `ACTIVE` caller status, valid tenant ID, and authorized role.
 - Never trusts client-supplied role, tenant, or identity claims.
+- Validates the target account's existing `status` with `isValidAccountStatus()` before reading or modifying Firebase Authentication, rejecting malformed or unsupported existing statuses with `failed-precondition`.
 - Enforces same-tenant isolation, blocks self-deactivation/self-status changes, and enforces the existing role hierarchy (blocking peer and higher-role management).
+- **Client-side bypass prevention (`firestore.rules`):** Direct client SDK modifications to `/users/{uid}.status` are denied for **all** roles (`EMPLOYEE`, `HR_ADMIN`, `TENANT_ADMIN`, and `SUPER_ADMIN`). Only the server-side `updateEmployeeAccountStatus` Cloud Function (Firebase Admin SDK) may update `status`.
 - **Failure handling & compensation:**
   - If reading or updating Firebase Authentication fails, Firestore is **not** modified and an error is returned.
   - If updating Firestore fails after Firebase Auth succeeds, the function automatically restores the employee's previous Firebase Auth `disabled` state and always returns an error (never reporting partial failure as success).

@@ -184,16 +184,21 @@ service cloud.firestore {
         && canAssignRole(callerProfile().role, request.resource.data.role);
 
       // Update:
-      // Validation blueprint wraps every update; uid, email, tenantId, and createdAt are immutable.
+      // Validation blueprint wraps every update; uid, email, tenantId, status, and createdAt
+      // are immutable from client SDKs.
+      // Account status transitions (ACTIVE / INACTIVE / SUSPENDED) are exclusively managed
+      // server-side via the trusted `updateEmployeeAccountStatus` Cloud Function (Admin SDK).
       // Action 1: Active user updating ONLY their own displayName (never role/tenantId/employeeId/status).
-      // Action 2: Active tenant HR/Admin updating another same-tenant user strictly within their
-      //           authorized role hierarchy (both existing target role and requested new role).
+      // Action 2: Active tenant HR/Admin updating another same-tenant user's displayName,
+      //           employeeId, or role strictly within their authorized role hierarchy
+      //           (both existing target role and requested new role).
       allow update: if isVerifiedUser()
         && isValidId(uid)
         && isValidUserProfile(request.resource.data, uid)
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.email == resource.data.email
         && request.resource.data.tenantId == resource.data.tenantId
+        && request.resource.data.status == resource.data.status
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
         && (
@@ -209,7 +214,6 @@ service cloud.firestore {
               'displayName',
               'employeeId',
               'role',
-              'status',
               'updatedAt'
             ])
             && canAssignRole(callerProfile().role, resource.data.role)

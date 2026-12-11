@@ -87,6 +87,7 @@ function makeStatusDeps(options: {
   const authDisabledState: Record<string, boolean> = {
     ...(options.initialAuthDisabled ?? {}),
   };
+  const authReadCalls: string[] = [];
   const authUpdateCalls: Array<{ uid: string; disabled: boolean }> = [];
   const firestoreStatusUpdates: Array<{ uid: string; status: UserAccountStatus }> = [];
   const revokedUids: string[] = [];
@@ -94,6 +95,7 @@ function makeStatusDeps(options: {
   const deps: AccountStatusDependencies = {
     getUserProfile: async (uid) => options.profiles[uid] ?? null,
     getAuthUserDisabled: async (uid) => {
+      authReadCalls.push(uid);
       if (options.getAuthError) {
         throw options.getAuthError;
       }
@@ -128,6 +130,7 @@ function makeStatusDeps(options: {
   return {
     deps,
     authDisabledState,
+    authReadCalls,
     authUpdateCalls,
     firestoreStatusUpdates,
     revokedUids,
@@ -841,4 +844,53 @@ test('17. Firestore update failure rolls back Firebase Auth disabled state and n
       err.code === 'internal' &&
       /reconcile/i.test(err.message)
   );
+});
+
+test('18. Unsupported, missing, or malformed existing target status is rejected with failed-precondition before any Auth, Firestore, or token revocation call', async () => {
+  const hr = makeCallerProfile('HR_ADMIN');
+
+  const invalidCases: Array<{ label: string; status: unknown }> = [
+    { label: 'unsupported string', status: 'DELETED' },
+    { label: 'unsupported legacy string', status: 'PENDING_ACTIVATION' },
+    { label: 'missing status (undefined)', status: undefined },
+    { label: 'empty string status', status: '' },
+    { label: 'malformed lowercase status', status: 'active' },
+    { label: 'malformed null status', status: null },
+    { label: 'malformed numeric status', status: 1 },
+  ];
+
+  for (const testCase of invalidCases) {
+    const malformedEmp = makeCallerProfile('EMPLOYEE', {
+      uid: 'uid-emp-bad-status',
+      email: 'badstatus@meridiancloud.in',
+      status: testCase.status as UserAccountStatus,
+    });
+    const { deps, authReadCalls, authUpdateCalls, firestoreStatusUpdates, revokedUids } =
+      makeStatusDeps({
+        profiles: { [hr.uid]: hr, [malformedEmp.uid]: malformedEmp },
+      });
+
+    await assert.rejects(
+      () =>
+        executeUpdateEmployeeAccountStatus(
+          { uid: hr.uid, email: hr.email, emailVerified: true },
+          { targetUid: malformedEmp.uid, nextStatus: 'INACTIVE' },
+          deps
+        ),
+      (err: unknown) =>
+        err instanceof ProvisioningError &&
+        err.code === 'failed-precondition' &&
+        /existing account status/i.test(err.message),
+      `Expected failed-precondition for ${testCase.label}`
+    );
+
+    assert.equal(authReadCalls.length, 0, `Auth should not be read for ${testCase.label}`);
+    assert.equal(authUpdateCalls.length, 0, `Auth should not be updated for ${testCase.label}`);
+    assert.equal(
+      firestoreStatusUpdates.length,
+      0,
+      `Firestore should not be updated for ${testCase.label}`
+    );
+    assert.equal(revokedUids.length, 0, `Tokens should not be revoked for ${testCase.label}`);
+  }
 });

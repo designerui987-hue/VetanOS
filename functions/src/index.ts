@@ -4,10 +4,14 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import {
+  CallerAuthContext,
   ProvisionEmployeeInput,
   ProvisioningError,
   StoredUserProfileRecord,
+  UpdateEmployeeAccountStatusInput,
+  UserAccountStatus,
   executeProvisionEmployeeAccount,
+  executeUpdateEmployeeAccountStatus,
 } from './provisioningCore';
 
 /**
@@ -24,6 +28,33 @@ function getAdminApp() {
 
 function getNamedFirestore() {
   return getFirestore(getAdminApp(), FIRESTORE_DATABASE_ID);
+}
+
+function extractCallerAuth(
+  auth: { uid: string; token: Record<string, unknown> } | undefined
+): CallerAuthContext | null {
+  if (!auth) return null;
+  return {
+    uid: auth.uid,
+    email: typeof auth.token.email === 'string' ? auth.token.email : undefined,
+    emailVerified: auth.token.email_verified === true,
+  };
+}
+
+async function fetchStoredUserProfile(uid: string): Promise<StoredUserProfileRecord | null> {
+  const snap = await getNamedFirestore().collection('users').doc(uid).get();
+  if (!snap.exists) return null;
+  const data = snap.data();
+  if (!data) return null;
+  return {
+    uid: typeof data.uid === 'string' ? data.uid : '',
+    email: typeof data.email === 'string' ? data.email : '',
+    displayName: typeof data.displayName === 'string' ? data.displayName : '',
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    role: data.role,
+    status: data.status,
+  } as StoredUserProfileRecord;
 }
 
 /**
@@ -67,35 +98,11 @@ export const provisionEmployeeAccount = onCall<Partial<ProvisionEmployeeInput>>(
   async (request) => {
     const adminAuth = getAuth(getAdminApp());
     const db = getNamedFirestore();
-
-    const callerAuth = request.auth
-      ? {
-          uid: request.auth.uid,
-          email:
-            typeof request.auth.token.email === 'string'
-              ? request.auth.token.email
-              : undefined,
-          emailVerified: request.auth.token.email_verified === true,
-        }
-      : null;
+    const callerAuth = extractCallerAuth(request.auth);
 
     try {
       return await executeProvisionEmployeeAccount(callerAuth, request.data, {
-        getCallerProfile: async (uid: string) => {
-          const snap = await db.collection('users').doc(uid).get();
-          if (!snap.exists) return null;
-          const data = snap.data();
-          if (!data) return null;
-          return {
-            uid: String(data.uid ?? ''),
-            email: String(data.email ?? ''),
-            displayName: String(data.displayName ?? ''),
-            tenantId: String(data.tenantId ?? ''),
-            employeeId: String(data.employeeId ?? ''),
-            role: data.role,
-            status: data.status,
-          } as StoredUserProfileRecord;
-        },
+        getCallerProfile: fetchStoredUserProfile,
         createAuthUser: async ({ email, password, displayName, disabled }) => {
           const created = await adminAuth.createUser({
             email,
@@ -131,6 +138,45 @@ export const provisionEmployeeAccount = onCall<Partial<ProvisionEmployeeInput>>(
       throw new HttpsError(
         'internal',
         'An unexpected error occurred while provisioning the employee account.'
+      );
+    }
+  }
+);
+
+export const updateEmployeeAccountStatus = onCall<Partial<UpdateEmployeeAccountStatusInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    const adminAuth = getAuth(getAdminApp());
+    const db = getNamedFirestore();
+    const callerAuth = extractCallerAuth(request.auth);
+
+    try {
+      return await executeUpdateEmployeeAccountStatus(callerAuth, request.data, {
+        getUserProfile: fetchStoredUserProfile,
+        getAuthUserDisabled: async (uid: string) => {
+          const userRecord = await adminAuth.getUser(uid);
+          return userRecord.disabled === true;
+        },
+        setAuthUserDisabled: async (uid: string, disabled: boolean) => {
+          await adminAuth.updateUser(uid, { disabled });
+        },
+        updateUserProfileStatus: async (uid: string, status: UserAccountStatus) => {
+          await db.collection('users').doc(uid).update({
+            status,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        },
+        revokeRefreshTokens: async (uid: string) => {
+          await adminAuth.revokeRefreshTokens(uid);
+        },
+      });
+    } catch (err: unknown) {
+      if (err instanceof ProvisioningError) {
+        throw new HttpsError(err.code, err.message);
+      }
+      throw new HttpsError(
+        'internal',
+        'An unexpected error occurred while synchronizing employee account status.'
       );
     }
   }

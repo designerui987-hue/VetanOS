@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   Check,
+  CheckCircle2,
   Copy,
   Eye,
   EyeOff,
@@ -13,11 +15,13 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import type { RoleCode } from '../data/vetanosSeed';
 import {
   ProvisionEmployeeResponse,
   formatProvisioningError,
   provisionEmployeeViaCloudFunction,
+  updateEmployeeAccountStatusViaCloudFunction,
 } from '../services/accountProvisioningService';
 import {
   canManageTargetAccount,
@@ -30,7 +34,6 @@ import {
   UserAccountStatus,
   UserProfile,
   listTenantUserProfiles,
-  updateTenantUserStatus,
 } from '../services/userProfileService';
 
 interface HrAccountManagementPanelProps {
@@ -38,12 +41,15 @@ interface HrAccountManagementPanelProps {
 }
 
 export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementPanelProps) {
+  const { revalidateSession } = useAuth();
   const assignableRoles = getAssignableRoles(callerProfile.role);
 
   const [accounts, setAccounts] = useState<UserProfile[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
+  const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
   const [statusBusyUid, setStatusBusyUid] = useState<string | null>(null);
+  const statusBusyRef = useRef<string | null>(null);
 
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -55,6 +61,7 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
   const [showCustomPassword, setShowCustomPassword] = useState(false);
 
   const [provisioning, setProvisioning] = useState(false);
+  const provisioningRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Ephemeral one-time credential confirmation (NEVER persisted to localStorage, Firestore, or logs)
@@ -103,6 +110,8 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
 
   const handleProvisionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (provisioningRef.current) return;
+
     setFormError(null);
     setCreatedCredentials(null);
 
@@ -114,8 +123,18 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
       }
     }
 
+    provisioningRef.current = true;
     setProvisioning(true);
     try {
+      // Revalidate caller's own active status before privileged account provisioning
+      const sessionValid = await revalidateSession();
+      if (!sessionValid) {
+        setFormError(
+          'Your administrator session could not be verified as ACTIVE. Please refresh or sign in again.'
+        );
+        return;
+      }
+
       const result = await provisionEmployeeViaCloudFunction({
         displayName: displayName.trim(),
         email: email.trim().toLowerCase(),
@@ -134,24 +153,47 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
       setCopiedCredentials(false);
       await loadAccounts();
     } catch (err) {
-      setFormError(formatProvisioningError(err));
+      setFormError(formatProvisioningError(err, 'provisionEmployeeAccount'));
     } finally {
+      provisioningRef.current = false;
       setProvisioning(false);
     }
   };
 
-  const handleToggleStatus = async (target: UserProfile) => {
-    const nextStatus: UserAccountStatus = target.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+  const handleStatusChange = async (target: UserProfile, nextStatus: UserAccountStatus) => {
+    if (statusBusyRef.current) return;
+
+    statusBusyRef.current = target.uid;
     setStatusBusyUid(target.uid);
     setListError(null);
+    setStatusSuccess(null);
+
     try {
-      await updateTenantUserStatus(target.uid, nextStatus);
-      await loadAccounts();
-    } catch {
-      setListError(
-        `Unable to update status for ${target.displayName}. Verify Firestore security rules allow this role transition.`
+      // Revalidate caller's own active status before privileged account status change
+      const sessionValid = await revalidateSession();
+      if (!sessionValid) {
+        setListError(
+          'Your administrator session could not be verified as ACTIVE. Account status was not changed.'
+        );
+        return;
+      }
+
+      const result = await updateEmployeeAccountStatusViaCloudFunction({
+        targetUid: target.uid,
+        nextStatus,
+      });
+
+      const authSummary = result.authDisabled
+        ? 'Firebase Authentication sign-in is now disabled.'
+        : 'Firebase Authentication sign-in is now enabled.';
+      setStatusSuccess(
+        `${result.displayName} (${result.email}) status updated to ${result.status}. ${authSummary}`
       );
+      await loadAccounts();
+    } catch (err) {
+      setListError(formatProvisioningError(err, 'updateEmployeeAccountStatus'));
     } finally {
+      statusBusyRef.current = null;
       setStatusBusyUid(null);
     }
   };
@@ -177,10 +219,7 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
     <div className="space-y-6">
       {/* ONE-TIME INITIAL CREDENTIALS CONFIRMATION */}
       {createdCredentials && (
-        <div
-          role="status"
-          className="border border-[#bbf7d0] bg-[#f0fdf4] p-5 space-y-4"
-        >
+        <div role="status" className="border border-[#bbf7d0] bg-[#f0fdf4] p-5 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="w-5 h-5 text-[#15803d] shrink-0 mt-0.5" />
@@ -468,25 +507,49 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
               Tenant User Accounts ({accounts.length})
             </h3>
             <p className="text-[12px] text-[#7b7f8a] m-0 mt-0.5">
-              Showing provisioned profiles in tenant{' '}
-              <code className="text-[#14161c]">{callerProfile.tenantId}</code>. Passwords are never
-              readable or stored here.
+              Status changes run through the trusted{' '}
+              <code className="text-[#14161c]">updateEmployeeAccountStatus</code> Cloud Function to
+              keep Firebase Authentication and Firestore strictly synchronized.
             </p>
           </div>
           <button
             type="button"
-            disabled={loadingAccounts}
+            disabled={loadingAccounts || statusBusyUid !== null}
             onClick={() => void loadAccounts()}
-            className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#14161c] text-[12.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#14161c] disabled:opacity-50 text-[12.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingAccounts ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
 
+        {statusSuccess && (
+          <div
+            role="status"
+            className="px-5 py-3 border-b border-[#bbf7d0] bg-[#f0fdf4] text-[13px] text-[#166534] flex items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#15803d]" />
+              <span>{statusSuccess}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss status message"
+              onClick={() => setStatusSuccess(null)}
+              className="text-[#166534] hover:text-[#14161c] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {listError && (
-          <div className="px-5 py-3 border-b border-[#f5c2c7] bg-[#fff5f5] text-[13px] text-[#991b1b]">
-            {listError}
+          <div
+            role="alert"
+            className="px-5 py-3 border-b border-[#f5c2c7] bg-[#fff5f5] text-[13px] text-[#991b1b] flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{listError}</span>
           </div>
         )}
 
@@ -525,7 +588,8 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
                     targetRole: acc.role,
                   });
                   const isSelf = acc.uid === callerProfile.uid;
-                  const busy = statusBusyUid === acc.uid;
+                  const rowBusy = statusBusyUid === acc.uid;
+                  const anyBusy = statusBusyUid !== null;
 
                   return (
                     <tr key={acc.uid} className="hover:bg-[#fafbfc]">
@@ -560,24 +624,48 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
                       </td>
                       <td className="py-3 px-4 text-right">
                         {canManage ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleToggleStatus(acc)}
-                            className="h-[32px] px-3 border border-[#e6e7ea] hover:border-[#14161c] disabled:opacity-50 text-[12px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-                          >
+                          <div className="inline-flex items-center justify-end gap-2">
                             {acc.status === 'ACTIVE' ? (
                               <>
-                                <UserX className="w-3.5 h-3.5 text-[#b45309]" />
-                                <span>Deactivate</span>
+                                <button
+                                  type="button"
+                                  disabled={anyBusy}
+                                  onClick={() => void handleStatusChange(acc, 'INACTIVE')}
+                                  className="h-[32px] px-3 border border-[#e6e7ea] hover:border-[#14161c] disabled:opacity-50 text-[12px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                                >
+                                  {rowBusy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7b7f8a]" />
+                                  ) : (
+                                    <UserX className="w-3.5 h-3.5 text-[#b45309]" />
+                                  )}
+                                  <span>{rowBusy ? 'Syncing...' : 'Deactivate'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={anyBusy}
+                                  onClick={() => void handleStatusChange(acc, 'SUSPENDED')}
+                                  className="h-[32px] px-3 border border-[#e6e7ea] hover:border-[#dc2626] disabled:opacity-50 text-[12px] font-medium text-[#991b1b] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                                >
+                                  <Ban className="w-3.5 h-3.5 text-[#dc2626]" />
+                                  <span>Suspend</span>
+                                </button>
                               </>
                             ) : (
-                              <>
-                                <UserCheck className="w-3.5 h-3.5 text-[#15803d]" />
-                                <span>Activate</span>
-                              </>
+                              <button
+                                type="button"
+                                disabled={anyBusy}
+                                onClick={() => void handleStatusChange(acc, 'ACTIVE')}
+                                className="h-[32px] px-3 border border-[#e6e7ea] hover:border-[#15803d] disabled:opacity-50 text-[12px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                              >
+                                {rowBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7b7f8a]" />
+                                ) : (
+                                  <UserCheck className="w-3.5 h-3.5 text-[#15803d]" />
+                                )}
+                                <span>{rowBusy ? 'Syncing...' : 'Activate'}</span>
+                              </button>
                             )}
-                          </button>
+                          </div>
                         ) : (
                           <span className="text-[12px] text-[#7b7f8a]">
                             {isSelf ? 'Current session' : 'Restricted'}

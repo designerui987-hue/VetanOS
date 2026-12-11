@@ -39,9 +39,19 @@ export interface AccessDecision {
   denialMessage: string | null;
 }
 
+export interface SessionRevalidationOutcome {
+  ok: boolean;
+  user: AuthUserSummary | null;
+  profileResult: ProfileResolutionResult | null;
+  authError: string | null;
+  requiresSignOut: boolean;
+}
+
+const PASSIVE_REVALIDATION_COOLDOWN_MS = 15_000;
+
 /**
- * Coordinates asynchronous profile fetches so stale responses from an earlier
- * Firebase session or superseded refresh can NEVER overwrite the current user's state.
+ * Coordinates asynchronous profile fetches and session revalidations so stale responses
+ * from an earlier Firebase session or superseded refresh can NEVER overwrite the current user's state.
  */
 export class ProfileRequestCoordinator {
   private requestCounter = 0;
@@ -72,6 +82,118 @@ export class ProfileRequestCoordinator {
 }
 
 /**
+ * Pure, fail-closed session revalidation helper used both on session restoration /
+ * tab-return / pre-privileged actions and in automated regression tests.
+ * - Reloads Firebase Auth identity (detecting server-side account disable/revocation).
+ * - Re-fetches and validates the Firestore /users/{uid} profile.
+ * - Always fails closed if Auth reload or Firestore profile verification fails.
+ */
+export async function runSessionRevalidation(params: {
+  currentUser: AuthUserSummary | null;
+  reloadAuthUser: () => Promise<AuthUserSummary | null>;
+  fetchProfile: (uid: string, email?: string | null) => Promise<ProfileResolutionResult>;
+}): Promise<SessionRevalidationOutcome> {
+  const { currentUser, reloadAuthUser, fetchProfile } = params;
+  if (!currentUser) {
+    return {
+      ok: false,
+      user: null,
+      profileResult: null,
+      authError: null,
+      requiresSignOut: false,
+    };
+  }
+
+  let refreshedUser: AuthUserSummary | null;
+  try {
+    refreshedUser = await reloadAuthUser();
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (
+      code === 'auth/user-disabled' ||
+      code === 'auth/user-token-expired' ||
+      code === 'auth/user-not-found'
+    ) {
+      return {
+        ok: false,
+        user: null,
+        profileResult: null,
+        authError:
+          'Your VetanOS account has been disabled or your session was revoked. Please contact your HR administrator.',
+        requiresSignOut: true,
+      };
+    }
+
+    // Fail closed when Auth reload cannot verify account state
+    return {
+      ok: false,
+      user: currentUser,
+      profileResult: null,
+      authError:
+        'Unable to verify your active Firebase Authentication session. Please check your connection and retry.',
+      requiresSignOut: false,
+    };
+  }
+
+  if (!refreshedUser || refreshedUser.uid !== currentUser.uid) {
+    return {
+      ok: false,
+      user: refreshedUser,
+      profileResult: null,
+      authError: 'Your authentication session is no longer active. Please sign in again.',
+      requiresSignOut: false,
+    };
+  }
+
+  if (!refreshedUser.emailVerified) {
+    return {
+      ok: false,
+      user: refreshedUser,
+      profileResult: null,
+      authError: null,
+      requiresSignOut: false,
+    };
+  }
+
+  let profileResult: ProfileResolutionResult;
+  try {
+    profileResult = await fetchProfile(refreshedUser.uid, refreshedUser.email);
+  } catch (err: unknown) {
+    // Fail closed when profile status cannot be verified
+    const msg =
+      err instanceof Error && err.message.includes('Missing or insufficient permissions')
+        ? 'Unable to verify your VetanOS account profile due to Firestore security rules. Please contact your administrator.'
+        : 'Unable to verify your VetanOS account status from Firestore. Please check your connection and retry.';
+    return {
+      ok: false,
+      user: refreshedUser,
+      profileResult: null,
+      authError: msg,
+      requiresSignOut: false,
+    };
+  }
+
+  const isActiveAndConsistent =
+    profileResult.status === 'ACTIVE' &&
+    profileResult.profile !== null &&
+    profileResult.profile.uid === refreshedUser.uid &&
+    (!refreshedUser.email ||
+      refreshedUser.email.trim().length === 0 ||
+      normalizeEmail(profileResult.profile.email) === normalizeEmail(refreshedUser.email));
+
+  return {
+    ok: isActiveAndConsistent,
+    user: refreshedUser,
+    profileResult,
+    authError: null,
+    requiresSignOut: false,
+  };
+}
+
+/**
  * Pure access-gate resolver used by both AuthContext and automated regression tests.
  * Guarantees:
  * - Demo Preview is blocked until Firebase auth restoration finishes (`authReady === true`)
@@ -79,6 +201,7 @@ export class ProfileRequestCoordinator {
  * - Normal mode requires Firebase Auth, verified email (`emailVerified === true`),
  *   AND a validated ACTIVE Firestore profile whose UID matches `firebaseUser.uid`
  *   and whose normalized email matches `firebaseUser.email`.
+ * - Fails closed whenever `authError` is present or `profileResult` is missing/non-ACTIVE.
  */
 export function resolveWorkspaceAccess(params: {
   demoPreviewEnabled: boolean;
@@ -226,6 +349,7 @@ export interface AuthContextValue {
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  revalidateSession: () => Promise<boolean>;
   enterDemoPreview: (personaId?: string) => string | null;
   exitDemoPreview: () => void;
   clearAuthError: () => void;
@@ -242,25 +366,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [demoPreviewEnabled, setDemoPreviewEnabled] = useState(false);
 
   const coordinatorRef = useRef<ProfileRequestCoordinator>(new ProfileRequestCoordinator());
+  const lastPassiveRevalidationRef = useRef<number>(0);
 
   // Startup Firestore connectivity check (once per browser session)
   useEffect(() => {
     void testFirestoreConnection();
   }, []);
 
-  const loadProfileForUser = useCallback(async (user: AuthUserSummary) => {
+  const loadProfileForUser = useCallback(async (user: AuthUserSummary): Promise<boolean> => {
     const token = coordinatorRef.current.beginRequest(user.uid);
     setProfileResult(null);
     setAuthError(null);
     try {
       const result = await fetchUserProfile(user.uid, user.email);
       if (!coordinatorRef.current.isCurrent(token)) {
-        return;
+        return false;
       }
       setProfileResult(result);
+      return result.status === 'ACTIVE' && result.profile !== null;
     } catch (err) {
       if (!coordinatorRef.current.isCurrent(token)) {
-        return;
+        return false;
       }
       const msg =
         err instanceof Error && err.message.includes('Missing or insufficient permissions')
@@ -268,10 +394,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           : 'Unable to load your VetanOS user profile from Firestore. Please check your connection and retry.';
       setAuthError(msg);
       setProfileResult(null);
+      return false;
     }
   }, []);
 
+  const revalidateForUser = useCallback(
+    async (user: AuthUserSummary, options: { silent?: boolean } = {}): Promise<boolean> => {
+      const token = coordinatorRef.current.beginRequest(user.uid);
+      if (!options.silent) {
+        setAuthError(null);
+      }
+
+      const outcome = await runSessionRevalidation({
+        currentUser: user,
+        reloadAuthUser: reloadCurrentAuthUser,
+        fetchProfile: fetchUserProfile,
+      });
+
+      if (!coordinatorRef.current.isCurrent(token)) {
+        return false;
+      }
+
+      if (outcome.requiresSignOut) {
+        coordinatorRef.current.setActiveUser(null);
+        setDemoPreviewEnabled(false);
+        setProfileResult(null);
+        setFirebaseUser(null);
+        setAuthError(outcome.authError);
+        try {
+          await signOutUser();
+        } catch {
+          // Best-effort sign out after server-side disable/revocation
+        }
+        return false;
+      }
+
+      setFirebaseUser(outcome.user);
+      setProfileResult(outcome.profileResult);
+      setAuthError(outcome.authError);
+      return outcome.ok;
+    },
+    []
+  );
+
   // Restore authenticated Firebase session automatically across page refreshes
+  // and revalidate both Firebase Auth state and Firestore profile status.
   useEffect(() => {
     const coordinator = new ProfileRequestCoordinator();
     coordinatorRef.current = coordinator;
@@ -289,18 +456,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       // Real Firebase authentication always exits Demo Preview so local demo state never overrides identity
       setDemoPreviewEnabled(false);
+      lastPassiveRevalidationRef.current = Date.now();
 
-      // Only fetch Firestore profile once email is verified (or let unverified gate display first)
-      if (user.emailVerified) {
-        void loadProfileForUser(user);
-      }
+      // Always revalidate restored sessions against Firebase Auth + Firestore (fails closed if disabled/inactive)
+      void revalidateForUser(user);
     });
 
     return () => {
       coordinator.dispose();
       unsubscribe();
     };
-  }, [loadProfileForUser]);
+  }, [revalidateForUser]);
+
+  // Passive session revalidation when returning to an open tab (throttled for Firestore quota efficiency)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || demoPreviewEnabled) {
+      return;
+    }
+
+    const triggerPassiveRevalidation = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastPassiveRevalidationRef.current < PASSIVE_REVALIDATION_COOLDOWN_MS) {
+        return;
+      }
+      lastPassiveRevalidationRef.current = now;
+      void revalidateForUser(firebaseUser, { silent: true });
+    };
+
+    document.addEventListener('visibilitychange', triggerPassiveRevalidation);
+    window.addEventListener('focus', triggerPassiveRevalidation);
+    return () => {
+      document.removeEventListener('visibilitychange', triggerPassiveRevalidation);
+      window.removeEventListener('focus', triggerPassiveRevalidation);
+    };
+  }, [authReady, demoPreviewEnabled, firebaseUser, revalidateForUser]);
 
   const loginWithEmailPassword = useCallback(
     async (email: string, password: string): Promise<boolean> => {
@@ -311,6 +501,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setDemoPreviewEnabled(false);
         setFirebaseUser(user);
         setAuthReady(true);
+        lastPassiveRevalidationRef.current = Date.now();
         if (user.emailVerified) {
           await loadProfileForUser(user);
         } else {
@@ -362,10 +553,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setFirebaseUser(null);
   }, [firebaseUser]);
 
+  const revalidateSession = useCallback(async (): Promise<boolean> => {
+    if (!firebaseUser) return false;
+    lastPassiveRevalidationRef.current = Date.now();
+    return revalidateForUser(firebaseUser);
+  }, [firebaseUser, revalidateForUser]);
+
   const refreshProfile = useCallback(async () => {
-    if (!firebaseUser || !firebaseUser.emailVerified) return;
-    await loadProfileForUser(firebaseUser);
-  }, [firebaseUser, loadProfileForUser]);
+    if (!firebaseUser) return;
+    await revalidateSession();
+  }, [firebaseUser, revalidateSession]);
 
   const enterDemoPreview = useCallback(
     (personaId?: string): string | null => {
@@ -429,6 +626,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       changePassword,
       logout,
       refreshProfile,
+      revalidateSession,
       enterDemoPreview,
       exitDemoPreview,
       clearAuthError,
@@ -449,6 +647,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshProfile,
       refreshVerificationStatus,
       resendVerificationEmail,
+      revalidateSession,
       sendPasswordReset,
       signingIn,
       userProfile,

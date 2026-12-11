@@ -1,8 +1,8 @@
-# VetanOS HRMS — Firebase Authentication, HR Provisioning & Security Foundation (Task 03 / 03.1 / 03.2)
+# VetanOS HRMS — Firebase Authentication, HR Provisioning & Security Foundation (Task 03 / 03.1 / 03.2 / 03.2.1)
 
-This document describes the Firebase Email & Password Authentication policy, HR-provisioned account workflow, Cloud Functions backend, Cloud Firestore user profile schema, Live vs. Demo Preview isolation, and manual deployment steps for VetanOS HRMS.
+This document describes the Firebase Email & Password Authentication policy, HR-provisioned account workflow, synchronized account activation/deactivation Cloud Functions, server-side administrator identity validation, fail-closed session revalidation, Cloud Firestore user profile schema, Live vs. Demo Preview isolation, and manual deployment steps for VetanOS HRMS.
 
-> **Scope note (Phase 1 Foundation Only):** Firebase Email & Password Authentication, `/users/{firebaseUid}` tenant identity validation, and HR-only account provisioning are implemented. Core HRMS business modules (Employees, Attendance, Leave, and India Payroll) are **not** yet migrated to Firestore and remain intentionally locked (`allow read, write: if false`) in `firestore.rules`. When signed in via Live Firebase Authentication, VetanOS displays **"Firebase Authentication Connected — Live HR Data Not Yet Connected"** and never loads or displays seeded local demo data. Do **not** treat VetanOS as production-ready yet.
+> **Scope note (Phase 1 Foundation Only):** Firebase Email & Password Authentication, `/users/{firebaseUid}` tenant identity validation, HR-only account provisioning, and synchronized account activation/deactivation are implemented. Core HRMS business modules (Employees, Attendance, Leave, and India Payroll) are **not** yet migrated to Firestore and remain intentionally locked (`allow read, write: if false`) in `firestore.rules`. When signed in via Live Firebase Authentication, VetanOS displays **"Firebase Authentication Connected — Live HR Data Not Yet Connected"** and never loads or displays seeded local demo data. Do **not** treat VetanOS as production-ready yet.
 
 ---
 
@@ -18,6 +18,7 @@ Provisioned via the native Google AI Studio Firebase integration flow (`firebase
 | **Client SDK Initialization** | `src/lib/firebase.ts` (`getFirestore(app, firebaseConfig.firestoreDatabaseId)`) |
 | **Admin SDK Initialization** | `functions/src/index.ts` (`getFirestore(app, FIRESTORE_DATABASE_ID)`) |
 | **Cloud Functions Region** | `us-central1` (`firebase.json` + `src/lib/firebase.ts`) |
+| **Cloud Functions Runtime** | `Node.js 22` (`functions/package.json` + `firebase.json`) |
 
 Both the web client SDK and the Cloud Functions Admin SDK target the **exact same named Firestore database** (`ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`). No service-account JSON credentials or private keys are committed to this repository.
 
@@ -69,11 +70,42 @@ Every real VetanOS user must have a provisioned document at:
 
 > **Security invariant:** Plaintext or hashed passwords are **never** stored in Firestore, browser storage, or server logs. Firebase Authentication handles credential hashing and storage exclusively.
 
-### Role Assignment & Management Hierarchy (Strictly Tenant-Scoped)
+---
 
-Enforced in **both** `functions/src/provisioningCore.ts` (Admin SDK Cloud Function) and `/firestore.rules`:
+## 4. Trusted Cloud Functions & Account Lifecycle Synchronization
 
-| Caller Role (Must be `ACTIVE` + Verified Email) | Assignable / Manageable Roles (Same `tenantId` Only) |
+Both privileged account operations execute exclusively on Firebase Cloud Functions v2 (`region: 'us-central1'`) using the Firebase Admin SDK:
+
+### 4.1 `provisionEmployeeAccount`
+- Validates caller identity via `verifyAuthorizedAdminCaller`.
+- Enforces strict tenant isolation and the role assignment hierarchy.
+- Creates the Firebase Auth email/password user (setting `disabled: status !== 'ACTIVE'`) and writes `/users/{uid}` in the named Firestore database.
+- If the Firestore write fails, automatically deletes the newly created Firebase Auth user to prevent orphaned Auth identities.
+- Returns the initial password **once** to the authorized HR caller without writing it to Firestore or logs.
+
+### 4.2 `updateEmployeeAccountStatus`
+Synchronizes Firebase Authentication (`disabled`) and Firestore `/users/{uid}` (`status`) in a single trusted server-side workflow:
+
+| Requested Status | Firestore `/users/{uid}.status` | Firebase Auth `disabled` | Refresh Token Revocation |
+| --- | --- | --- | --- |
+| **`ACTIVE`** | `ACTIVE` | `false` (enabled) | Not revoked |
+| **`INACTIVE`** | `INACTIVE` | `true` (disabled) | Revoked (`revokeRefreshTokens`) |
+| **`SUSPENDED`** | `SUSPENDED` | `true` (disabled) | Revoked (`revokeRefreshTokens`) |
+
+**Authorization, Failure & Rollback Guarantees:**
+- Caller identity is verified on the server: valid callable UID, verified `email_verified === true`, valid token email matching stored profile email after `trim().toLowerCase()`, matching stored UID, `ACTIVE` caller status, valid tenant ID, and authorized role.
+- Never trusts client-supplied role, tenant, or identity claims.
+- Enforces same-tenant isolation, blocks self-deactivation/self-status changes, and enforces the existing role hierarchy (blocking peer and higher-role management).
+- **Failure handling & compensation:**
+  - If reading or updating Firebase Authentication fails, Firestore is **not** modified and an error is returned.
+  - If updating Firestore fails after Firebase Auth succeeds, the function automatically restores the employee's previous Firebase Auth `disabled` state and always returns an error (never reporting partial failure as success).
+  - If automatic compensation also fails, a loud reconciliation error is returned.
+
+### 4.3 Account Provisioning & Management Role Hierarchy (Strictly Tenant-Scoped)
+
+Enforced in **both** `functions/src/provisioningCore.ts` and `/firestore.rules`:
+
+| Caller Role (Must be `ACTIVE` + Verified Email) | Assignable / Manageable Target Roles (Same `tenantId` Only) |
 | --- | --- |
 | **`SUPER_ADMIN`** *(Tenant Super Admin)* | `SUPER_ADMIN`, `TENANT_ADMIN`, `HR_ADMIN`, `MANAGER`, `PAYROLL_ADMIN`, `PAYROLL_REVIEWER`, `EMPLOYEE` |
 | **`TENANT_ADMIN`** | `HR_ADMIN`, `MANAGER`, `PAYROLL_ADMIN`, `PAYROLL_REVIEWER`, `EMPLOYEE` |
@@ -84,97 +116,104 @@ Cross-tenant provisioning, reads, listings, and updates are rejected for **all**
 
 ---
 
-## 4. Bootstrapping the First HR / Tenant Super Admin Account
+## 5. Role-to-Module Permission Architecture (Future Prerequisite)
 
-Public self-registration and automatic admin creation are disabled. Because no HR admin exists on a brand-new tenant yet, bootstrap the **first** administrator once via Firebase Console:
+> **Architectural distinction:** The **account-provisioning role matrix** above governs **who may create or activate/deactivate user login accounts**. It is **not** the full HRMS business-module permission matrix.
+
+Before migrating business collections (`employees`, `attendance`, `leaves`, `payroll`, `compensation`, `notifications`, `tenants`) in future tasks, a dedicated RBAC & module-permission model must explicitly separate fine-grained actions such as:
+
+- View own profile
+- View employee directory
+- View team attendance
+- Manage attendance
+- Request leave
+- Approve leave
+- Run payroll (maker)
+- Review payroll (checker)
+- Administer employee accounts
+- Export sensitive reports
+
+Business collections remain **strictly deny-by-default** (`allow read, write: if false`) until that dedicated permission architecture and per-collection Firestore rules are designed and audited.
+
+---
+
+## 6. Fail-Closed Session Revalidation & Live/Demo Isolation
+
+Because disabling a Firebase Authentication account does not immediately erase cached browser ID tokens already held by an open tab, VetanOS implements fail-closed session revalidation in `src/context/AuthContext.tsx`:
+
+- **On session restoration (`onAuthStateChanged`):** Reloads Firebase Auth user state (`reload`) and re-fetches `/users/{uid}` before granting Live workspace access.
+- **On tab return (`visibilitychange` / `focus`, throttled to 15s):** Silently revalidates Auth and Firestore status so deactivated or suspended users lose Live workspace access promptly without polling spam.
+- **Before privileged HR actions (`provisionEmployeeAccount` / `updateEmployeeAccountStatus`):** Revalidates the administrator's own session client-side prior to calling the Cloud Function (which independently enforces full server-side verification).
+- **Fail-closed guarantees:**
+  - If Firebase Auth reload reports `auth/user-disabled`, `auth/user-token-expired`, or `auth/user-not-found`, the session is immediately cleared and signed out.
+  - If Auth reload or Firestore profile verification fails (network/rules error), Live workspace entry is denied (`auth_error`) rather than retaining stale privileges.
+  - `ProfileRequestCoordinator` drops out-of-order/stale async profile responses so an earlier user can never overwrite a newer session.
+- **Demo Preview isolation:** Blocked until `authReady === true` AND `firebaseUser === null`. Uses dedicated localStorage keys and never touches Firestore or impersonates live identities.
+
+---
+
+## 7. Bootstrapping the First HR / Tenant Super Admin Account
+
+Public self-registration and automatic admin creation are disabled. Bootstrap the first administrator once via Firebase Console:
 
 1. Open **Firebase Console → Authentication → Users** for project **`gen-lang-client-0179727947`**.
 2. Click **Add user**, enter the initial administrator's company email and a strong initial password, and save.
 3. Copy the newly generated **User UID**.
 4. Open **Firebase Console → Firestore Database**, switch to database **`ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`**, and open (or start) collection **`users`**.
-5. Click **Add document**, set **Document ID** to `<admin-firebase-uid>`, and add the 9 required fields with exact Firestore types:
-
-| Field name | Type dropdown in Firebase Console | Example value |
-| --- | --- | --- |
-| `uid` | `string` | `<admin-firebase-uid>` |
-| `email` | `string` | `admin@meridiancloud.in` (lowercase, matching the Auth email) |
-| `displayName` | `string` | `Aarav Kulkarni` |
-| `tenantId` | `string` | `meridian-cloud` |
-| `employeeId` | `string` | `emp-101` |
-| `role` | `string` | `SUPER_ADMIN` (or `TENANT_ADMIN` / `HR_ADMIN`) |
-| `status` | `string` | `ACTIVE` |
-| `createdAt` | **`timestamp`** | Select **Date** and **Time** via the Firebase Console timestamp picker |
-| `updatedAt` | **`timestamp`** | Select **Date** and **Time** via the Firebase Console timestamp picker |
-
-> **Important:** Use the native **`timestamp`** type (not `string`) for `createdAt` and `updatedAt`.
-
-6. Open VetanOS (`#/login`) and sign in with that company email and password.
-7. Because VetanOS requires **verified email addresses** (`emailVerified === true`) before entering the live workspace, click **Send Verification Email** on the verification screen, click the link in your inbox, and then click **I've Verified — Check Status**.
-8. Once inside the live workspace, open the **HR Account Provisioning** tab to create subsequent tenant employees via the trusted `provisionEmployeeAccount` Cloud Function (after deploying Functions below).
+5. Click **Add document**, set **Document ID** to `<admin-firebase-uid>`, and add the 9 required fields with exact Firestore types (`createdAt` and `updatedAt` must use the native **`timestamp`** type, never plain text strings).
+6. Sign in at `#/login`, verify your email via the verification screen, and use **HR Account Provisioning** once Cloud Functions are deployed.
 
 ---
 
-## 5. Manual Deployment Instructions (Not Auto-Deployed)
+## 8. Testing & Manual Deployment Commands
 
-Per Task 03.2 security controls, **neither `firestore.rules` nor Cloud Functions are automatically deployed**. Review and deploy them manually when ready.
-
-### Prerequisites
-- Firebase CLI installed (`npm install -g firebase-tools` or `npx firebase-tools`) and authenticated (`firebase login`).
-- Active Firebase project selected:
-  ```bash
-  firebase use gen-lang-client-0179727947
-  ```
-- **Billing / Upgrade Note for Cloud Functions:** Deploying Firebase Cloud Functions (Gen 2 / Cloud Run) requires the Firebase project to be on the **Blaze (pay-as-you-go)** plan. If `gen-lang-client-0179727947` is still on an AI Studio Starter Tier, upgrade the project in Google Cloud Console / Firebase Console before running `firebase deploy --only functions`.
-
-### Step A — Deploy Updated Firestore Security Rules
-`firebase.json` is explicitly configured for the named database `ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179`:
-
+### Automated Verification Commands
 ```bash
-firebase deploy --only firestore:rules
+# Deterministic installs (Node.js 24 / npm 11+)
+npm ci
+npm --prefix functions ci
+
+# Cloud Functions type-check & build
+npm run lint:functions
+npm run build:functions
+
+# Unit, auth, session revalidation, and Cloud Function provisioning/status tests
+npm test
+
+# Firestore Security Rules Emulator suite (requires Java 21)
+npm run test:rules:emulator
+
+# Web TypeScript check & production build
+npm run lint
+npm run build
 ```
 
-Alternatively, copy `/firestore.rules` into **Firebase Console → Firestore Database → `ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179` → Rules** and click **Publish**.
+### Manual Deployment (Not Auto-Deployed)
+Prerequisites: Firebase CLI authenticated (`firebase login`), project selected (`firebase use gen-lang-client-0179727947`), and Blaze billing enabled for Cloud Functions Gen 2.
 
-### Step B — Build & Deploy the `provisionEmployeeAccount` Cloud Function
 ```bash
+# 1. Deploy Firestore Security Rules to named database
+firebase deploy --only firestore:rules
+
+# 2. Build & deploy Cloud Functions (provisionEmployeeAccount + updateEmployeeAccountStatus)
 npm --prefix functions ci
 npm --prefix functions run lint
 npm --prefix functions run build
 firebase deploy --only functions
 ```
 
-After deployment, verify `provisionEmployeeAccount` appears in **Firebase Console → Functions** in region `us-central1` with runtime `Node.js 22`.
-
 ---
 
-## 6. Rules Verification Lifecycle: Committed vs. Emulator-Tested vs. Published
+## 9. Verification & Rollout Status Tracker
 
-Track all three stages independently:
+Always track each milestone independently — never conflate committed code with deployed production infrastructure:
 
-1. **Committed to GitHub:** `/firestore.rules`, `/firebase.json`, and `/functions/src/*` are checked into source control. Committing does **not** deploy to Firebase.
-2. **Tested in the Firestore Rules Emulator:**
-   - Automated rules tests live in `tests/firestore.rules.test.ts` (`@firebase/rules-unit-testing`).
-   - Run locally (requires Node.js 24 and Java 21):
-     ```bash
-     npm run test:rules:emulator
-     ```
-   - Runs automatically on every push/PR to `main` in `.github/workflows/ci.yml`.
-3. **Published & Verified in Firebase Console Rules Playground:**
-   - Open **Firebase Console → Firestore Database → `ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179` → Rules → Rules Playground** and confirm:
-     - Unauthenticated `get` on `/users/<uid>` → Denied.
-     - Authenticated `EMPLOYEE` `get` on own `/users/<uid>` → Allowed.
-     - Authenticated `EMPLOYEE` `get` on another user `/users/<otherUid>` → Denied.
-     - Authenticated `HR_ADMIN` `create` for `EMPLOYEE` in same tenant → Allowed.
-     - Authenticated `HR_ADMIN` `create` for `HR_ADMIN` / `TENANT_ADMIN` / `SUPER_ADMIN` → Denied.
-     - Authenticated `TENANT_ADMIN` `create` for `HR_ADMIN` in same tenant → Allowed.
-     - Authenticated `TENANT_ADMIN` `create` for `TENANT_ADMIN` / `SUPER_ADMIN` → Denied.
-     - Authenticated `SUPER_ADMIN` `get`/`create`/`update` across a different `tenantId` → Denied.
-     - Authenticated `SUPER_ADMIN` `delete` on `/users/<uid>` or read/write on `/employees/*` or `/payroll/*` → Denied.
-
----
-
-## 7. Live Authentication vs. Demo Preview Isolation
-
-- **Auth-Ready Gate:** Demo Preview cannot be entered while `authReady === false` (initial Firebase session restoration) and cannot override an active Firebase session (`firebaseUser !== null`).
-- **Live Authenticated Mode:** Requires `emailVerified === true` and an `ACTIVE` `/users/{uid}` Firestore profile. Never reads from or writes to Demo Preview `localStorage` keys (`vetanos_demo_preview_hrms_v1`, `vetanos_demo_preview_session_v1`), never loads seeded sample employees or payroll figures, and displays **"Firebase Authentication Connected — Live HR Data Not Yet Connected"** alongside authorized HR Account Provisioning and Account Security controls.
-- **Demo Preview Mode:** Available only after `authReady === true` when signed out. Uses dedicated local sample storage, displays an explicit top banner, and never queries Firestore or impersonates a real Firebase identity.
+| Stage | Current Status | Notes |
+| --- | --- | --- |
+| **1. Code implemented & committed** | Ready for sync | Sync/push to GitHub `main` via AI Studio GitHub integration |
+| **2. Locally tested** | Verified in sandbox | Unit, auth, session, provisioning, status sync, Functions build/lint, root lint/build |
+| **3. Emulator tested** | Automated in CI | `tests/firestore.rules.test.ts` runs in GitHub Actions (Java 21 + Firestore Emulator) |
+| **4. GitHub CI tested** | Pending push to `main` | Verify green run on GitHub Actions after push |
+| **5. Firebase Console configured** | Manual action required | Enable Email/Password, disable Google, verify authorized domains, bootstrap first admin |
+| **6. Cloud Functions deployed** | Not yet deployed | Run `firebase deploy --only functions` manually (requires Blaze plan) |
+| **7. Production end-to-end verified** | Not yet verified | Verify live sign-in, email verification, provisioning, and activation/deactivation after deployment |

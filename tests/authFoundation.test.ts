@@ -4,6 +4,7 @@ import { Timestamp } from 'firebase/firestore';
 import {
   ProfileRequestCoordinator,
   resolveWorkspaceAccess,
+  runSessionRevalidation,
 } from '../src/context/AuthContext';
 import {
   AuthUserSummary,
@@ -584,4 +585,158 @@ test('14. Demo Preview is strictly blocked while authReady is false and only ope
   assert.equal(demoAllowed.mode, 'demo_preview');
   assert.equal(demoAllowed.liveStatus, 'unauthenticated');
 });
+
+test('15. Session revalidation permits ACTIVE accounts and blocks INACTIVE or SUSPENDED accounts', async () => {
+  const activeProfile = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile({ status: 'ACTIVE' }),
+    SAMPLE_FIREBASE_USER.email
+  );
+  const activeOutcome = await runSessionRevalidation({
+    currentUser: SAMPLE_FIREBASE_USER,
+    reloadAuthUser: async () => SAMPLE_FIREBASE_USER,
+    fetchProfile: async () => activeProfile,
+  });
+  assert.equal(activeOutcome.ok, true);
+  assert.equal(activeOutcome.requiresSignOut, false);
+  assert.equal(activeOutcome.authError, null);
+
+  const activeDecision = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: activeOutcome.user,
+    profileResult: activeOutcome.profileResult,
+    authError: activeOutcome.authError,
+  });
+  assert.equal(activeDecision.canEnterWorkspace, true);
+  assert.equal(activeDecision.liveStatus, 'authenticated_active');
+
+  // Account deactivated while signed in -> blocks Live workspace immediately
+  const inactiveProfile = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile({ status: 'INACTIVE' }),
+    SAMPLE_FIREBASE_USER.email
+  );
+  const inactiveOutcome = await runSessionRevalidation({
+    currentUser: SAMPLE_FIREBASE_USER,
+    reloadAuthUser: async () => SAMPLE_FIREBASE_USER,
+    fetchProfile: async () => inactiveProfile,
+  });
+  assert.equal(inactiveOutcome.ok, false);
+  const inactiveDecision = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: inactiveOutcome.user,
+    profileResult: inactiveOutcome.profileResult,
+    authError: inactiveOutcome.authError,
+  });
+  assert.equal(inactiveDecision.canEnterWorkspace, false);
+  assert.equal(inactiveDecision.liveStatus, 'access_denied');
+
+  // Account suspended while signed in -> blocks Live workspace immediately
+  const suspendedProfile = validateAndResolveUserProfile(
+    SAMPLE_FIREBASE_USER.uid,
+    makeValidRawProfile({ status: 'SUSPENDED' }),
+    SAMPLE_FIREBASE_USER.email
+  );
+  const suspendedOutcome = await runSessionRevalidation({
+    currentUser: SAMPLE_FIREBASE_USER,
+    reloadAuthUser: async () => SAMPLE_FIREBASE_USER,
+    fetchProfile: async () => suspendedProfile,
+  });
+  assert.equal(suspendedOutcome.ok, false);
+  const suspendedDecision = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: suspendedOutcome.user,
+    profileResult: suspendedOutcome.profileResult,
+    authError: suspendedOutcome.authError,
+  });
+  assert.equal(suspendedDecision.canEnterWorkspace, false);
+  assert.equal(suspendedDecision.liveStatus, 'access_denied');
+});
+
+test('16. Session revalidation fails closed on Firestore fetch errors and Auth disable/revocation', async () => {
+  // Firestore network/rules error fails closed
+  const firestoreFailOutcome = await runSessionRevalidation({
+    currentUser: SAMPLE_FIREBASE_USER,
+    reloadAuthUser: async () => SAMPLE_FIREBASE_USER,
+    fetchProfile: async () => {
+      throw new Error('Firestore network timeout');
+    },
+  });
+  assert.equal(firestoreFailOutcome.ok, false);
+  assert.equal(firestoreFailOutcome.profileResult, null);
+  assert.ok(firestoreFailOutcome.authError);
+
+  const firestoreFailDecision = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: firestoreFailOutcome.user,
+    profileResult: firestoreFailOutcome.profileResult,
+    authError: firestoreFailOutcome.authError,
+  });
+  assert.equal(firestoreFailDecision.canEnterWorkspace, false);
+  assert.equal(firestoreFailDecision.liveStatus, 'auth_error');
+
+  // Firebase Auth user-disabled error forces sign-out and fails closed
+  const disabledAuthOutcome = await runSessionRevalidation({
+    currentUser: SAMPLE_FIREBASE_USER,
+    reloadAuthUser: async () => {
+      throw { code: 'auth/user-disabled' };
+    },
+    fetchProfile: async () => {
+      throw new Error('should not fetch profile after disabled auth');
+    },
+  });
+  assert.equal(disabledAuthOutcome.ok, false);
+  assert.equal(disabledAuthOutcome.requiresSignOut, true);
+  assert.equal(disabledAuthOutcome.user, null);
+  assert.match(disabledAuthOutcome.authError ?? '', /disabled/i);
+
+  // Generic Auth reload error fails closed
+  const reloadNetFail = await runSessionRevalidation({
+    currentUser: SAMPLE_FIREBASE_USER,
+    reloadAuthUser: async () => {
+      throw { code: 'auth/network-request-failed' };
+    },
+    fetchProfile: async () => {
+      throw new Error('should not fetch profile after reload error');
+    },
+  });
+  assert.equal(reloadNetFail.ok, false);
+  assert.equal(reloadNetFail.requiresSignOut, false);
+  const reloadDecision = resolveWorkspaceAccess({
+    demoPreviewEnabled: false,
+    authReady: true,
+    firebaseUser: reloadNetFail.user,
+    profileResult: reloadNetFail.profileResult,
+    authError: reloadNetFail.authError,
+  });
+  assert.equal(reloadDecision.canEnterWorkspace, false);
+  assert.equal(reloadDecision.liveStatus, 'auth_error');
+});
+
+test('17. Stale session revalidation cannot overwrite a newer user and Demo Preview stays isolated', async () => {
+  const coordinator = new ProfileRequestCoordinator();
+  const tokenUserA = coordinator.beginRequest(SAMPLE_FIREBASE_USER.uid);
+
+  // Switch active session to User B before User A's revalidation finishes
+  const tokenUserB = coordinator.beginRequest(SECOND_FIREBASE_USER.uid);
+  assert.equal(coordinator.isCurrent(tokenUserA), false);
+  assert.equal(coordinator.isCurrent(tokenUserB), true);
+
+  // Demo Preview remains strictly unavailable whenever a Firebase user is present (even if revalidation fails)
+  const deniedWithDemoFlag = resolveWorkspaceAccess({
+    demoPreviewEnabled: true,
+    authReady: true,
+    firebaseUser: SAMPLE_FIREBASE_USER,
+    profileResult: null,
+    authError: 'Unable to verify your VetanOS account status from Firestore.',
+  });
+  assert.equal(deniedWithDemoFlag.canEnterWorkspace, false);
+  assert.equal(deniedWithDemoFlag.mode, 'live');
+  assert.equal(deniedWithDemoFlag.liveStatus, 'auth_error');
+});
+
 

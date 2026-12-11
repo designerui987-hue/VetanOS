@@ -5,8 +5,6 @@ import {
   getDocs,
   limit,
   query,
-  serverTimestamp,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import { LEGAL_ENTITIES, Persona, RoleCode, TenantId } from '../data/vetanosSeed';
@@ -297,26 +295,6 @@ export async function listTenantUserProfiles(tenantId: string): Promise<UserProf
     return profiles.sort((a, b) => a.displayName.localeCompare(b.displayName));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-/**
- * Updates a same-tenant user's activation status (ACTIVE / INACTIVE / SUSPENDED)
- * using Firestore serverTimestamp() for updatedAt.
- * Server-side authorization and role-hierarchy checks are enforced by firestore.rules.
- */
-export async function updateTenantUserStatus(
-  targetUid: string,
-  nextStatus: UserAccountStatus
-): Promise<void> {
-  const path = `users/${targetUid}`;
-  try {
-    await updateDoc(doc(getFirebaseDb(), 'users', targetUid), {
-      status: nextStatus,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

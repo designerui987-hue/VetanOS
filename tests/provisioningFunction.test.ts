@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ASSIGNABLE_ROLES_BY_CALLER as FN_ASSIGNABLE_ROLES,
+  AccountStatusDependencies,
   CallerAuthContext,
   ProvisionEmployeeInput,
   ProvisioningDependencies,
   ProvisioningError,
   RoleCode,
   StoredUserProfileRecord,
+  UserAccountStatus,
   executeProvisionEmployeeAccount,
+  executeUpdateEmployeeAccountStatus,
+  verifyAuthorizedAdminCaller,
 } from '../functions/src/provisioningCore';
 import {
   ASSIGNABLE_ROLES_BY_CALLER as CLIENT_ASSIGNABLE_ROLES,
@@ -72,6 +76,64 @@ function makeDeps(options: {
   return { deps, createdAuthUsers, deletedAuthUids, writtenProfiles };
 }
 
+function makeStatusDeps(options: {
+  profiles: Record<string, StoredUserProfileRecord>;
+  initialAuthDisabled?: Record<string, boolean>;
+  getAuthError?: unknown;
+  setAuthError?: unknown;
+  failRollback?: boolean;
+  updateProfileError?: unknown;
+}) {
+  const authDisabledState: Record<string, boolean> = {
+    ...(options.initialAuthDisabled ?? {}),
+  };
+  const authUpdateCalls: Array<{ uid: string; disabled: boolean }> = [];
+  const firestoreStatusUpdates: Array<{ uid: string; status: UserAccountStatus }> = [];
+  const revokedUids: string[] = [];
+
+  const deps: AccountStatusDependencies = {
+    getUserProfile: async (uid) => options.profiles[uid] ?? null,
+    getAuthUserDisabled: async (uid) => {
+      if (options.getAuthError) {
+        throw options.getAuthError;
+      }
+      return authDisabledState[uid] ?? false;
+    },
+    setAuthUserDisabled: async (uid, disabled) => {
+      // Simulate failure on the initial Auth write if configured
+      if (options.setAuthError && authUpdateCalls.length === 0) {
+        throw options.setAuthError;
+      }
+      // Simulate rollback failure on the second Auth write if configured
+      if (options.failRollback && authUpdateCalls.length > 0) {
+        throw new Error('Auth rollback failed');
+      }
+      authUpdateCalls.push({ uid, disabled });
+      authDisabledState[uid] = disabled;
+    },
+    updateUserProfileStatus: async (uid, status) => {
+      if (options.updateProfileError) {
+        throw options.updateProfileError;
+      }
+      firestoreStatusUpdates.push({ uid, status });
+      if (options.profiles[uid]) {
+        options.profiles[uid] = { ...options.profiles[uid], status };
+      }
+    },
+    revokeRefreshTokens: async (uid) => {
+      revokedUids.push(uid);
+    },
+  };
+
+  return {
+    deps,
+    authDisabledState,
+    authUpdateCalls,
+    firestoreStatusUpdates,
+    revokedUids,
+  };
+}
+
 const VALID_INPUT: ProvisionEmployeeInput = {
   email: 'Priya.Nair@MeridianCloud.IN',
   displayName: 'Priya Nair',
@@ -80,6 +142,10 @@ const VALID_INPUT: ProvisionEmployeeInput = {
   tenantId: 'meridian-cloud',
   status: 'ACTIVE',
 };
+
+// ============================================================================
+// PROVISIONING & ROLE MATRIX TESTS
+// ============================================================================
 
 test('1. Client and Cloud Function role assignment matrices stay strictly aligned', () => {
   assert.deepEqual(CLIENT_ASSIGNABLE_ROLES, FN_ASSIGNABLE_ROLES);
@@ -139,7 +205,11 @@ test('3. Missing, INACTIVE, SUSPENDED, and non-HR/Admin callers are rejected', a
   // Inactive & Suspended HR_ADMIN
   for (const status of ['INACTIVE', 'SUSPENDED'] as const) {
     const { deps } = makeDeps({
-      callerProfile: makeCallerProfile('HR_ADMIN', { uid: callerAuth.uid, status }),
+      callerProfile: makeCallerProfile('HR_ADMIN', {
+        uid: callerAuth.uid,
+        email: callerAuth.email,
+        status,
+      }),
     });
     await assert.rejects(
       () => executeProvisionEmployeeAccount(callerAuth, VALID_INPUT, deps),
@@ -150,7 +220,7 @@ test('3. Missing, INACTIVE, SUSPENDED, and non-HR/Admin callers are rejected', a
   // Non-provisioning roles
   for (const role of ['EMPLOYEE', 'MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER'] as const) {
     const { deps, createdAuthUsers } = makeDeps({
-      callerProfile: makeCallerProfile(role, { uid: callerAuth.uid }),
+      callerProfile: makeCallerProfile(role, { uid: callerAuth.uid, email: callerAuth.email }),
     });
     await assert.rejects(
       () => executeProvisionEmployeeAccount(callerAuth, VALID_INPUT, deps),
@@ -357,7 +427,6 @@ test('8. Duplicate Auth email returns already-exists without creating a profile 
 });
 
 test('9. Account management policy blocks self-deactivation, cross-tenant management, and peer/higher-role management', () => {
-  // HR_ADMIN can manage EMPLOYEE in same tenant
   assert.equal(
     canManageTargetAccount({
       callerUid: 'u-hr',
@@ -370,7 +439,6 @@ test('9. Account management policy blocks self-deactivation, cross-tenant manage
     true
   );
 
-  // HR_ADMIN cannot manage another HR_ADMIN, TENANT_ADMIN, or SUPER_ADMIN
   for (const targetRole of ['HR_ADMIN', 'TENANT_ADMIN', 'SUPER_ADMIN'] as const) {
     assert.equal(
       canManageTargetAccount({
@@ -385,7 +453,6 @@ test('9. Account management policy blocks self-deactivation, cross-tenant manage
     );
   }
 
-  // SUPER_ADMIN cannot deactivate self or manage another tenant
   assert.equal(
     canManageTargetAccount({
       callerUid: 'u-super',
@@ -407,5 +474,371 @@ test('9. Account management policy blocks self-deactivation, cross-tenant manage
       targetRole: 'EMPLOYEE',
     }),
     false
+  );
+});
+
+// ============================================================================
+// OBJECTIVE C — SERVER-SIDE ADMINISTRATOR IDENTITY VALIDATION TESTS
+// ============================================================================
+
+test('10. Server identity validation accepts matching UID & normalized case-insensitive email', async () => {
+  const hrProfile = makeCallerProfile('HR_ADMIN', {
+    uid: 'uid-hr-exact',
+    email: '  Ananya.Sharma@MeridianCloud.IN ',
+  });
+
+  const verified = await verifyAuthorizedAdminCaller(
+    {
+      uid: 'uid-hr-exact',
+      email: 'ananya.sharma@meridiancloud.in',
+      emailVerified: true,
+    },
+    async () => hrProfile
+  );
+  assert.equal(verified.uid, 'uid-hr-exact');
+  assert.equal(verified.email, 'ananya.sharma@meridiancloud.in');
+  assert.equal(verified.tenantId, 'meridian-cloud');
+});
+
+test('11. Server identity validation rejects UID mismatch, email mismatch, missing email, invalid role, unverified, and inactive callers', async () => {
+  const hrProfile = makeCallerProfile('HR_ADMIN', {
+    uid: 'uid-hr-1',
+    email: 'hr@meridiancloud.in',
+  });
+
+  // UID mismatch between token and stored profile
+  await assert.rejects(
+    () =>
+      verifyAuthorizedAdminCaller(
+        { uid: 'uid-hr-1', email: 'hr@meridiancloud.in', emailVerified: true },
+        async () => ({ ...hrProfile, uid: 'uid-different' })
+      ),
+    (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+  );
+
+  // Email mismatch between token and stored profile
+  await assert.rejects(
+    () =>
+      verifyAuthorizedAdminCaller(
+        { uid: 'uid-hr-1', email: 'other@meridiancloud.in', emailVerified: true },
+        async () => hrProfile
+      ),
+    (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+  );
+
+  // Missing token email
+  await assert.rejects(
+    () =>
+      verifyAuthorizedAdminCaller(
+        { uid: 'uid-hr-1', email: undefined, emailVerified: true },
+        async () => hrProfile
+      ),
+    (err: unknown) => err instanceof ProvisioningError && err.code === 'failed-precondition'
+  );
+
+  // Unverified caller
+  await assert.rejects(
+    () =>
+      verifyAuthorizedAdminCaller(
+        { uid: 'uid-hr-1', email: 'hr@meridiancloud.in', emailVerified: false },
+        async () => hrProfile
+      ),
+    (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+  );
+
+  // Inactive caller
+  await assert.rejects(
+    () =>
+      verifyAuthorizedAdminCaller(
+        { uid: 'uid-hr-1', email: 'hr@meridiancloud.in', emailVerified: true },
+        async () => ({ ...hrProfile, status: 'INACTIVE' })
+      ),
+    (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+  );
+
+  // Invalid role on stored profile
+  await assert.rejects(
+    () =>
+      verifyAuthorizedAdminCaller(
+        { uid: 'uid-hr-1', email: 'hr@meridiancloud.in', emailVerified: true },
+        async () => ({ ...hrProfile, role: 'ROOT_OWNER' as RoleCode })
+      ),
+    (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+  );
+});
+
+// ============================================================================
+// OBJECTIVE B — TRUSTED ACCOUNT STATUS SYNCHRONIZATION TESTS
+// ============================================================================
+
+test('12. Authorized HR activates INACTIVE account: enables Firebase Auth and sets Firestore status to ACTIVE', async () => {
+  const hr = makeCallerProfile('HR_ADMIN');
+  const emp = makeCallerProfile('EMPLOYEE', {
+    uid: 'uid-emp-1',
+    email: 'vikram@meridiancloud.in',
+    displayName: 'Vikram Iyer',
+    status: 'INACTIVE',
+  });
+  const { deps, authDisabledState, firestoreStatusUpdates, revokedUids } = makeStatusDeps({
+    profiles: { [hr.uid]: hr, [emp.uid]: emp },
+    initialAuthDisabled: { [emp.uid]: true },
+  });
+
+  const res = await executeUpdateEmployeeAccountStatus(
+    { uid: hr.uid, email: hr.email, emailVerified: true },
+    { targetUid: emp.uid, nextStatus: 'ACTIVE' },
+    deps
+  );
+
+  assert.equal(res.status, 'ACTIVE');
+  assert.equal(res.previousStatus, 'INACTIVE');
+  assert.equal(res.authDisabled, false);
+  assert.equal(authDisabledState[emp.uid], false);
+  assert.deepEqual(firestoreStatusUpdates, [{ uid: emp.uid, status: 'ACTIVE' }]);
+  assert.equal(revokedUids.length, 0);
+  // Safe response must never contain credential fields
+  assert.equal('password' in res, false);
+  assert.equal('initialPassword' in res, false);
+});
+
+test('13. Authorized HR deactivates ACTIVE account: disables Firebase Auth, revokes refresh tokens, and sets Firestore INACTIVE', async () => {
+  const hr = makeCallerProfile('HR_ADMIN');
+  const emp = makeCallerProfile('EMPLOYEE', {
+    uid: 'uid-emp-2',
+    email: 'divya@meridiancloud.in',
+    displayName: 'Divya Menon',
+    status: 'ACTIVE',
+  });
+  const { deps, authDisabledState, firestoreStatusUpdates, revokedUids } = makeStatusDeps({
+    profiles: { [hr.uid]: hr, [emp.uid]: emp },
+    initialAuthDisabled: { [emp.uid]: false },
+  });
+
+  const res = await executeUpdateEmployeeAccountStatus(
+    { uid: hr.uid, email: hr.email, emailVerified: true },
+    { targetUid: emp.uid, nextStatus: 'INACTIVE' },
+    deps
+  );
+
+  assert.equal(res.status, 'INACTIVE');
+  assert.equal(res.previousStatus, 'ACTIVE');
+  assert.equal(res.authDisabled, true);
+  assert.equal(authDisabledState[emp.uid], true);
+  assert.deepEqual(firestoreStatusUpdates, [{ uid: emp.uid, status: 'INACTIVE' }]);
+  assert.deepEqual(revokedUids, [emp.uid]);
+});
+
+test('14. Suspending an account preserves SUSPENDED in Firestore while disabling Firebase Authentication', async () => {
+  const tAdmin = makeCallerProfile('TENANT_ADMIN');
+  const hr = makeCallerProfile('HR_ADMIN', {
+    uid: 'uid-hr-target',
+    email: 'meera@meridiancloud.in',
+    displayName: 'Meera Nair',
+    status: 'ACTIVE',
+  });
+  const { deps, authDisabledState, firestoreStatusUpdates, revokedUids } = makeStatusDeps({
+    profiles: { [tAdmin.uid]: tAdmin, [hr.uid]: hr },
+    initialAuthDisabled: { [hr.uid]: false },
+  });
+
+  const res = await executeUpdateEmployeeAccountStatus(
+    { uid: tAdmin.uid, email: tAdmin.email, emailVerified: true },
+    { targetUid: hr.uid, nextStatus: 'SUSPENDED' },
+    deps
+  );
+
+  assert.equal(res.status, 'SUSPENDED');
+  assert.equal(res.authDisabled, true);
+  assert.equal(authDisabledState[hr.uid], true);
+  assert.deepEqual(firestoreStatusUpdates, [{ uid: hr.uid, status: 'SUSPENDED' }]);
+  assert.deepEqual(revokedUids, [hr.uid]);
+});
+
+test('15. Account status rejects unauthorized roles, cross-tenant targets, self-deactivation, and peer/higher-role targets', async () => {
+  const superAdmin = makeCallerProfile('SUPER_ADMIN');
+  const tenantAdmin = makeCallerProfile('TENANT_ADMIN');
+  const hr1 = makeCallerProfile('HR_ADMIN', { uid: 'uid-hr-1', email: 'hr1@meridiancloud.in' });
+  const hr2 = makeCallerProfile('HR_ADMIN', { uid: 'uid-hr-2', email: 'hr2@meridiancloud.in' });
+  const manager = makeCallerProfile('MANAGER');
+  const emp = makeCallerProfile('EMPLOYEE', { uid: 'uid-emp-m', email: 'emp@meridiancloud.in' });
+  const apexEmp = makeCallerProfile('EMPLOYEE', {
+    uid: 'uid-emp-apex',
+    email: 'emp@apexfintech.in',
+    tenantId: 'apex-fintech',
+  });
+
+  const allProfiles: Record<string, StoredUserProfileRecord> = {
+    [superAdmin.uid]: superAdmin,
+    [tenantAdmin.uid]: tenantAdmin,
+    [hr1.uid]: hr1,
+    [hr2.uid]: hr2,
+    [manager.uid]: manager,
+    [emp.uid]: emp,
+    [apexEmp.uid]: apexEmp,
+  };
+
+  // Unauthorized role (MANAGER) cannot change EMPLOYEE status
+  {
+    const { deps, authUpdateCalls, firestoreStatusUpdates } = makeStatusDeps({
+      profiles: { ...allProfiles },
+    });
+    await assert.rejects(
+      () =>
+        executeUpdateEmployeeAccountStatus(
+          { uid: manager.uid, email: manager.email, emailVerified: true },
+          { targetUid: emp.uid, nextStatus: 'INACTIVE' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    assert.equal(authUpdateCalls.length, 0);
+    assert.equal(firestoreStatusUpdates.length, 0);
+  }
+
+  // Cross-tenant modification rejected even for SUPER_ADMIN
+  {
+    const { deps, authUpdateCalls, firestoreStatusUpdates } = makeStatusDeps({
+      profiles: { ...allProfiles },
+    });
+    await assert.rejects(
+      () =>
+        executeUpdateEmployeeAccountStatus(
+          { uid: superAdmin.uid, email: superAdmin.email, emailVerified: true },
+          { targetUid: apexEmp.uid, nextStatus: 'INACTIVE' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    assert.equal(authUpdateCalls.length, 0);
+    assert.equal(firestoreStatusUpdates.length, 0);
+  }
+
+  // Self-deactivation rejected
+  {
+    const { deps, authUpdateCalls, firestoreStatusUpdates } = makeStatusDeps({
+      profiles: { ...allProfiles },
+    });
+    await assert.rejects(
+      () =>
+        executeUpdateEmployeeAccountStatus(
+          { uid: superAdmin.uid, email: superAdmin.email, emailVerified: true },
+          { targetUid: superAdmin.uid, nextStatus: 'INACTIVE' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    assert.equal(authUpdateCalls.length, 0);
+    assert.equal(firestoreStatusUpdates.length, 0);
+  }
+
+  // Peer / higher-role restrictions: HR_ADMIN cannot modify peer HR_ADMIN, TENANT_ADMIN, or SUPER_ADMIN
+  for (const target of [hr2, tenantAdmin, superAdmin]) {
+    const { deps, authUpdateCalls, firestoreStatusUpdates } = makeStatusDeps({
+      profiles: { ...allProfiles },
+    });
+    await assert.rejects(
+      () =>
+        executeUpdateEmployeeAccountStatus(
+          { uid: hr1.uid, email: hr1.email, emailVerified: true },
+          { targetUid: target.uid, nextStatus: 'INACTIVE' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    assert.equal(authUpdateCalls.length, 0);
+    assert.equal(firestoreStatusUpdates.length, 0);
+  }
+
+  // TENANT_ADMIN cannot modify SUPER_ADMIN
+  {
+    const { deps, authUpdateCalls, firestoreStatusUpdates } = makeStatusDeps({
+      profiles: { ...allProfiles },
+    });
+    await assert.rejects(
+      () =>
+        executeUpdateEmployeeAccountStatus(
+          { uid: tenantAdmin.uid, email: tenantAdmin.email, emailVerified: true },
+          { targetUid: superAdmin.uid, nextStatus: 'INACTIVE' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+    assert.equal(authUpdateCalls.length, 0);
+    assert.equal(firestoreStatusUpdates.length, 0);
+  }
+});
+
+test('16. Firebase Auth update failure aborts cleanly without touching Firestore', async () => {
+  const hr = makeCallerProfile('HR_ADMIN');
+  const emp = makeCallerProfile('EMPLOYEE', { uid: 'uid-emp-authfail', status: 'ACTIVE' });
+  const { deps, authDisabledState, firestoreStatusUpdates } = makeStatusDeps({
+    profiles: { [hr.uid]: hr, [emp.uid]: emp },
+    initialAuthDisabled: { [emp.uid]: false },
+    setAuthError: new Error('Auth service unavailable'),
+  });
+
+  await assert.rejects(
+    () =>
+      executeUpdateEmployeeAccountStatus(
+        { uid: hr.uid, email: hr.email, emailVerified: true },
+        { targetUid: emp.uid, nextStatus: 'INACTIVE' },
+        deps
+      ),
+    (err: unknown) => err instanceof ProvisioningError && err.code === 'internal'
+  );
+
+  assert.equal(authDisabledState[emp.uid], false);
+  assert.equal(firestoreStatusUpdates.length, 0);
+});
+
+test('17. Firestore update failure rolls back Firebase Auth disabled state and never reports success', async () => {
+  const hr = makeCallerProfile('HR_ADMIN');
+  const emp = makeCallerProfile('EMPLOYEE', { uid: 'uid-emp-rollback', status: 'ACTIVE' });
+  const { deps, authDisabledState, authUpdateCalls, firestoreStatusUpdates } = makeStatusDeps({
+    profiles: { [hr.uid]: hr, [emp.uid]: emp },
+    initialAuthDisabled: { [emp.uid]: false },
+    updateProfileError: new Error('Firestore write failed'),
+  });
+
+  await assert.rejects(
+    () =>
+      executeUpdateEmployeeAccountStatus(
+        { uid: hr.uid, email: hr.email, emailVerified: true },
+        { targetUid: emp.uid, nextStatus: 'INACTIVE' },
+        deps
+      ),
+    (err: unknown) =>
+      err instanceof ProvisioningError &&
+      err.code === 'internal' &&
+      /rolled back/i.test(err.message)
+  );
+
+  // First call disabled Auth (true), second call compensated back to original (false)
+  assert.deepEqual(authUpdateCalls, [
+    { uid: emp.uid, disabled: true },
+    { uid: emp.uid, disabled: false },
+  ]);
+  assert.equal(authDisabledState[emp.uid], false);
+  assert.equal(firestoreStatusUpdates.length, 0);
+
+  // Even when compensation itself fails, error surfaces clearly and never reports success
+  const failedCompensation = makeStatusDeps({
+    profiles: { [hr.uid]: hr, [emp.uid]: emp },
+    initialAuthDisabled: { [emp.uid]: false },
+    updateProfileError: new Error('Firestore write failed'),
+    failRollback: true,
+  });
+
+  await assert.rejects(
+    () =>
+      executeUpdateEmployeeAccountStatus(
+        { uid: hr.uid, email: hr.email, emailVerified: true },
+        { targetUid: emp.uid, nextStatus: 'INACTIVE' },
+        failedCompensation.deps
+      ),
+    (err: unknown) =>
+      err instanceof ProvisioningError &&
+      err.code === 'internal' &&
+      /reconcile/i.test(err.message)
   );
 });

@@ -19,6 +19,12 @@ export const SUPPORTED_ROLES: readonly RoleCode[] = [
   'EMPLOYEE',
 ];
 
+export const VALID_ACCOUNT_STATUSES: readonly UserAccountStatus[] = [
+  'ACTIVE',
+  'INACTIVE',
+  'SUSPENDED',
+];
+
 export const ASSIGNABLE_ROLES_BY_CALLER: Readonly<Record<RoleCode, readonly RoleCode[]>> = {
   SUPER_ADMIN: [
     'SUPER_ADMIN',
@@ -79,11 +85,29 @@ export interface ProvisionEmployeeResult {
   passwordGenerated: boolean;
 }
 
+export interface UpdateEmployeeAccountStatusInput {
+  targetUid: string;
+  nextStatus: UserAccountStatus;
+}
+
+export interface UpdateEmployeeAccountStatusResult {
+  uid: string;
+  email: string;
+  displayName: string;
+  tenantId: string;
+  employeeId: string;
+  role: RoleCode;
+  previousStatus: UserAccountStatus;
+  status: UserAccountStatus;
+  authDisabled: boolean;
+}
+
 export type ProvisioningErrorCode =
   | 'unauthenticated'
   | 'permission-denied'
   | 'invalid-argument'
   | 'already-exists'
+  | 'not-found'
   | 'failed-precondition'
   | 'internal';
 
@@ -110,11 +134,27 @@ export interface ProvisioningDependencies {
   generateInitialPassword: () => string;
 }
 
+export interface AccountStatusDependencies {
+  getUserProfile: (uid: string) => Promise<StoredUserProfileRecord | null>;
+  getAuthUserDisabled: (uid: string) => Promise<boolean>;
+  setAuthUserDisabled: (uid: string, disabled: boolean) => Promise<void>;
+  updateUserProfileStatus: (uid: string, status: UserAccountStatus) => Promise<void>;
+  revokeRefreshTokens?: (uid: string) => Promise<void>;
+}
+
 const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
 export function isSupportedRole(value: unknown): value is RoleCode {
   return typeof value === 'string' && (SUPPORTED_ROLES as readonly string[]).includes(value);
+}
+
+export function isValidAccountStatus(value: unknown): value is UserAccountStatus {
+  return typeof value === 'string' && (VALID_ACCOUNT_STATUSES as readonly string[]).includes(value);
 }
 
 export function canCallerAssignRole(callerRole: RoleCode, targetRole: RoleCode): boolean {
@@ -137,8 +177,114 @@ function validateInitialPassword(password: string): void {
 }
 
 /**
+ * Authoritative server-side administrator identity validator.
+ * Enforces strict parity with client identity rules and never trusts client-supplied
+ * role, tenant, or identity claims:
+ * 1. Verified callable authentication UID exists and is valid.
+ * 2. Verified token email exists and is valid.
+ * 3. Token email_verified is strictly true.
+ * 4. Stored Firestore /users/{uid} profile exists with exact matching UID.
+ * 5. Stored profile email matches token email after trimming and lowercasing.
+ * 6. Stored profile tenantId is valid.
+ * 7. Stored profile status is strictly ACTIVE.
+ * 8. Stored profile role is valid and authorized for account administration.
+ */
+export async function verifyAuthorizedAdminCaller(
+  callerAuth: CallerAuthContext | null | undefined,
+  getCallerProfile: (uid: string) => Promise<StoredUserProfileRecord | null>
+): Promise<StoredUserProfileRecord> {
+  const callerUid = typeof callerAuth?.uid === 'string' ? callerAuth.uid.trim() : '';
+  if (!callerAuth || !callerUid || callerUid.length > 128 || !VALID_ID_PATTERN.test(callerUid)) {
+    throw new ProvisioningError(
+      'unauthenticated',
+      'Authentication is required to perform administrator account operations.'
+    );
+  }
+
+  if (!callerAuth.emailVerified) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Your administrator email address must be verified before performing account management operations.'
+    );
+  }
+
+  const tokenEmail =
+    typeof callerAuth.email === 'string' ? normalizeEmail(callerAuth.email) : '';
+  if (
+    !tokenEmail ||
+    tokenEmail.length < 3 ||
+    tokenEmail.length > 254 ||
+    !BASIC_EMAIL_PATTERN.test(tokenEmail)
+  ) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'Your authenticated token is missing a valid company email address.'
+    );
+  }
+
+  const callerProfile = await getCallerProfile(callerUid);
+  if (!callerProfile) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'No provisioned administrator profile was found for your account.'
+    );
+  }
+
+  if (typeof callerProfile.uid !== 'string' || callerProfile.uid.trim() !== callerUid) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Authenticated UID does not match the stored administrator profile.'
+    );
+  }
+
+  const profileEmail =
+    typeof callerProfile.email === 'string' ? normalizeEmail(callerProfile.email) : '';
+  if (!profileEmail || profileEmail !== tokenEmail) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Authenticated email does not match the stored administrator profile email.'
+    );
+  }
+
+  const callerTenantId =
+    typeof callerProfile.tenantId === 'string' ? callerProfile.tenantId.trim() : '';
+  if (!callerTenantId || callerTenantId.length > 64 || !VALID_ID_PATTERN.test(callerTenantId)) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'Your administrator profile has an invalid tenant configuration.'
+    );
+  }
+
+  if (callerProfile.status !== 'ACTIVE') {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Only ACTIVE administrators may perform account management operations.'
+    );
+  }
+
+  if (!isSupportedRole(callerProfile.role)) {
+    throw new ProvisioningError('permission-denied', 'Your administrator role is invalid.');
+  }
+
+  if (ASSIGNABLE_ROLES_BY_CALLER[callerProfile.role].length === 0) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Your role is not authorized to manage employee accounts.'
+    );
+  }
+
+  return {
+    ...callerProfile,
+    uid: callerUid,
+    email: profileEmail,
+    tenantId: callerTenantId,
+  };
+}
+
+/**
  * Authoritative HR account provisioning workflow.
- * - Verifies caller authentication, verified email, ACTIVE profile, and tenant HR/Admin role.
+ * - Verifies caller authentication, UID/email consistency, verified email, ACTIVE profile,
+ *   and tenant HR/Admin role.
  * - Enforces strict tenant isolation (including tenant-scoped SUPER_ADMIN).
  * - Enforces the exact role assignment hierarchy.
  * - Creates Firebase Auth email/password user + Firestore /users/{uid} document.
@@ -150,48 +296,13 @@ export async function executeProvisionEmployeeAccount(
   rawInput: Partial<ProvisionEmployeeInput> | null | undefined,
   deps: ProvisioningDependencies
 ): Promise<ProvisionEmployeeResult> {
-  if (!callerAuth || !callerAuth.uid) {
-    throw new ProvisioningError('unauthenticated', 'Authentication is required to provision accounts.');
-  }
-
-  if (!callerAuth.emailVerified) {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Your administrator email address must be verified before provisioning employee accounts.'
-    );
-  }
-
-  const callerProfile = await deps.getCallerProfile(callerAuth.uid);
-  if (!callerProfile || callerProfile.uid !== callerAuth.uid) {
-    throw new ProvisioningError(
-      'permission-denied',
-      'No provisioned administrator profile was found for your account.'
-    );
-  }
-
-  if (callerProfile.status !== 'ACTIVE') {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Only ACTIVE administrators may provision employee accounts.'
-    );
-  }
-
-  if (!isSupportedRole(callerProfile.role)) {
-    throw new ProvisioningError('permission-denied', 'Your administrator role is invalid.');
-  }
-
-  if (ASSIGNABLE_ROLES_BY_CALLER[callerProfile.role].length === 0) {
-    throw new ProvisioningError(
-      'permission-denied',
-      'Your role is not authorized to provision employee accounts.'
-    );
-  }
+  const callerProfile = await verifyAuthorizedAdminCaller(callerAuth, deps.getCallerProfile);
 
   if (!rawInput || typeof rawInput !== 'object') {
     throw new ProvisioningError('invalid-argument', 'Provisioning payload is required.');
   }
 
-  const email = typeof rawInput.email === 'string' ? rawInput.email.trim().toLowerCase() : '';
+  const email = typeof rawInput.email === 'string' ? normalizeEmail(rawInput.email) : '';
   const displayName = typeof rawInput.displayName === 'string' ? rawInput.displayName.trim() : '';
   const employeeId = typeof rawInput.employeeId === 'string' ? rawInput.employeeId.trim() : '';
   const role = rawInput.role;
@@ -314,5 +425,162 @@ export async function executeProvisionEmployeeAccount(
     status,
     initialPassword,
     passwordGenerated,
+  };
+}
+
+/**
+ * Authoritative HR account status synchronization workflow.
+ * Keeps Firebase Authentication (`disabled`) and Firestore `/users/{uid}` (`status`)
+ * strictly synchronized:
+ * - ACTIVE    -> Firebase Auth disabled = false
+ * - INACTIVE  -> Firebase Auth disabled = true
+ * - SUSPENDED -> Firebase Auth disabled = true (preserves SUSPENDED distinction in Firestore)
+ *
+ * Enforces caller identity validation, tenant isolation, self-modification prevention,
+ * and the existing role-management hierarchy. If Firestore update fails after Firebase Auth
+ * succeeds, automatically compensates by restoring the prior Firebase Auth disabled state
+ * and always fails loudly (never reporting partial failure as success).
+ */
+export async function executeUpdateEmployeeAccountStatus(
+  callerAuth: CallerAuthContext | null | undefined,
+  rawInput: Partial<UpdateEmployeeAccountStatusInput> | null | undefined,
+  deps: AccountStatusDependencies
+): Promise<UpdateEmployeeAccountStatusResult> {
+  const callerProfile = await verifyAuthorizedAdminCaller(callerAuth, deps.getUserProfile);
+
+  if (!rawInput || typeof rawInput !== 'object') {
+    throw new ProvisioningError('invalid-argument', 'Account status update payload is required.');
+  }
+
+  const targetUid = typeof rawInput.targetUid === 'string' ? rawInput.targetUid.trim() : '';
+  if (!targetUid || targetUid.length > 128 || !VALID_ID_PATTERN.test(targetUid)) {
+    throw new ProvisioningError('invalid-argument', 'A valid target employee UID is required.');
+  }
+
+  const nextStatus = rawInput.nextStatus;
+  if (!isValidAccountStatus(nextStatus)) {
+    throw new ProvisioningError(
+      'invalid-argument',
+      'Account status must be ACTIVE, INACTIVE, or SUSPENDED.'
+    );
+  }
+
+  // Prevent self-deactivation / self-status modification
+  if (targetUid === callerProfile.uid) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Administrators cannot modify their own account activation status.'
+    );
+  }
+
+  const targetProfile = await deps.getUserProfile(targetUid);
+  if (!targetProfile || targetProfile.uid !== targetUid) {
+    throw new ProvisioningError(
+      'not-found',
+      'The requested employee account profile could not be found.'
+    );
+  }
+
+  if (!isSupportedRole(targetProfile.role)) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'The target employee profile has an invalid role configuration.'
+    );
+  }
+
+  // Strict tenant isolation
+  if (targetProfile.tenantId !== callerProfile.tenantId) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Cross-tenant account status changes are prohibited.'
+    );
+  }
+
+  // Existing role hierarchy enforcement (blocks unauthorized peer/higher-role management)
+  if (!canCallerAssignRole(callerProfile.role, targetProfile.role)) {
+    throw new ProvisioningError(
+      'permission-denied',
+      `Role ${callerProfile.role} is not permitted to manage ${targetProfile.role} accounts.`
+    );
+  }
+
+  const desiredAuthDisabled = nextStatus !== 'ACTIVE';
+
+  // Read prior Firebase Auth disabled state so we can roll back accurately on Firestore failure
+  let previousAuthDisabled: boolean;
+  try {
+    previousAuthDisabled = await deps.getAuthUserDisabled(targetUid);
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/user-not-found') {
+      throw new ProvisioningError(
+        'failed-precondition',
+        'No matching Firebase Authentication account exists for this employee profile.'
+      );
+    }
+    throw new ProvisioningError(
+      'internal',
+      'Unable to verify the employee Firebase Authentication state. No changes were saved.'
+    );
+  }
+
+  // Step 1: Synchronize Firebase Authentication disabled state
+  try {
+    await deps.setAuthUserDisabled(targetUid, desiredAuthDisabled);
+  } catch {
+    throw new ProvisioningError(
+      'internal',
+      'Failed to update Firebase Authentication account status. No Firestore changes were saved.'
+    );
+  }
+
+  // Step 2: Synchronize Firestore /users/{targetUid} status; compensate Auth on failure
+  try {
+    await deps.updateUserProfileStatus(targetUid, nextStatus);
+  } catch {
+    let rollbackSucceeded = false;
+    try {
+      await deps.setAuthUserDisabled(targetUid, previousAuthDisabled);
+      rollbackSucceeded = true;
+    } catch {
+      rollbackSucceeded = false;
+    }
+
+    if (rollbackSucceeded) {
+      throw new ProvisioningError(
+        'internal',
+        'Failed to update the Firestore employee profile status. Firebase Authentication state was rolled back to remain consistent.'
+      );
+    }
+
+    throw new ProvisioningError(
+      'internal',
+      'Failed to update Firestore employee profile status and automatic Firebase Authentication rollback failed. Please reconcile this account manually.'
+    );
+  }
+
+  // Step 3: When disabling an account (INACTIVE or SUSPENDED), revoke refresh tokens best-effort
+  if (desiredAuthDisabled && deps.revokeRefreshTokens) {
+    try {
+      await deps.revokeRefreshTokens(targetUid);
+    } catch {
+      // Non-fatal: Auth account is already disabled and Firestore profile is already updated;
+      // client session revalidation also blocks active sessions on status check.
+    }
+  }
+
+  return {
+    uid: targetProfile.uid,
+    email: targetProfile.email,
+    displayName: targetProfile.displayName,
+    tenantId: targetProfile.tenantId,
+    employeeId: targetProfile.employeeId,
+    role: targetProfile.role,
+    previousStatus: targetProfile.status,
+    status: nextStatus,
+    authDisabled: desiredAuthDisabled,
   };
 }

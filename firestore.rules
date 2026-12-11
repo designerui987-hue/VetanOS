@@ -1,0 +1,238 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // GLOBAL DENY-BY-DEFAULT SAFETY NET
+    // All unimplemented business-data collections (employees, attendance,
+    // leaves, payroll, notifications, tenants, etc.) remain strictly denied
+    // until dedicated, audited security rules are defined in future phases.
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // HARDENED GLOBAL HELPERS
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTenantId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 64
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRole(role) {
+      return role in [
+        'SUPER_ADMIN',
+        'TENANT_ADMIN',
+        'HR_ADMIN',
+        'MANAGER',
+        'PAYROLL_ADMIN',
+        'PAYROLL_REVIEWER',
+        'EMPLOYEE'
+      ];
+    }
+
+    function isValidStatus(status) {
+      return status in ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
+    }
+
+    function userProfilePath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasActiveProfile() {
+      return isSignedIn()
+        && exists(userProfilePath(request.auth.uid))
+        && get(userProfilePath(request.auth.uid)).data.status == 'ACTIVE'
+        && isValidRole(get(userProfilePath(request.auth.uid)).data.role)
+        && isValidTenantId(get(userProfilePath(request.auth.uid)).data.tenantId);
+    }
+
+    function callerProfile() {
+      return get(userProfilePath(request.auth.uid)).data;
+    }
+
+    function isSameTenant(tenantId) {
+      return hasActiveProfile()
+        && isValidTenantId(tenantId)
+        && callerProfile().tenantId == tenantId;
+    }
+
+    function isTenantHrOrAdmin(tenantId) {
+      return isSameTenant(tenantId)
+        && callerProfile().role in ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'];
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'tenantId',
+          'employeeId',
+          'role',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'tenantId',
+          'employeeId',
+          'role',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == uid
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && isValidTenantId(data.tenantId)
+        && isValidTenantId(data.employeeId)
+        && isValidRole(data.role)
+        && isValidStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // USERS COLLECTION: /users/{uid}
+    // Maps Firebase Auth UID -> tenantId, employeeId, role, status.
+    // - No public self-registration.
+    // - No self-escalation of role, tenantId, employeeId, or status.
+    // - Strictly tenant-isolated; employees can only read their own profile.
+    // =========================================================================
+    match /users/{uid} {
+      // Single-document read:
+      // 1) Signed-in user may read ONLY their own profile document to check activation state.
+      // 2) Active tenant HR/Admin may read user profiles strictly within their own tenant.
+      allow get: if isSignedIn()
+        && isValidId(uid)
+        && (
+          request.auth.uid == uid
+          || (resource != null && isTenantHrOrAdmin(resource.data.tenantId))
+        );
+
+      // List queries:
+      // Strictly limited to active tenant HR/Admin querying documents within their own tenant.
+      // Employees, Managers, Payroll roles, and cross-tenant queries are denied.
+      allow list: if isSignedIn()
+        && resource != null
+        && isTenantHrOrAdmin(resource.data.tenantId);
+
+      // Create:
+      // Public self-registration is strictly denied (uid != request.auth.uid).
+      // Only an active, email-verified tenant HR/Admin may provision another user in their own tenant.
+      // Only SUPER_ADMIN may provision another SUPER_ADMIN.
+      // Initial bootstrap user must be provisioned via Firebase Console or trusted Admin tooling.
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && uid != request.auth.uid
+        && isValidUserProfile(request.resource.data, uid)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && isTenantHrOrAdmin(request.resource.data.tenantId)
+        && (
+          callerProfile().role == 'SUPER_ADMIN'
+          || request.resource.data.role != 'SUPER_ADMIN'
+        );
+
+      // Update:
+      // Validation blueprint wraps every update; uid, email, tenantId, and createdAt are immutable.
+      // Action 1: Active user updating ONLY their own displayName (never role/tenantId/employeeId/status).
+      // Action 2: Active tenant HR/Admin updating another same-tenant user's editable provisioning fields.
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUserProfile(request.resource.data, uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.tenantId == resource.data.tenantId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            request.auth.uid == uid
+            && hasActiveProfile()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+          || (
+            uid != request.auth.uid
+            && isTenantHrOrAdmin(resource.data.tenantId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName',
+              'employeeId',
+              'role',
+              'status',
+              'updatedAt'
+            ])
+            && (
+              callerProfile().role == 'SUPER_ADMIN'
+              || (
+                resource.data.role != 'SUPER_ADMIN'
+                && request.resource.data.role != 'SUPER_ADMIN'
+              )
+            )
+          )
+        );
+
+      // Delete:
+      // Denied from client SDKs; deactivate/suspend profiles instead to preserve audit trails.
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // FUTURE BUSINESS COLLECTIONS — EXPLICITLY DENIED IN TASK 03 PHASE 1
+    // Employees, Attendance, Leave, Payroll, and Compensation collections remain
+    // closed until Phase 2+ collection schemas and field-level rules are audited.
+    // =========================================================================
+    match /tenants/{tenantId}/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /employees/{employeeId} {
+      allow read, write: if false;
+    }
+
+    match /attendance/{recordId} {
+      allow read, write: if false;
+    }
+
+    match /leaves/{leaveId} {
+      allow read, write: if false;
+    }
+
+    match /payroll/{runId} {
+      allow read, write: if false;
+    }
+
+    match /compensation/{recordId} {
+      allow read, write: if false;
+    }
+  }
+}

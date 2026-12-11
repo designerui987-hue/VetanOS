@@ -1,0 +1,96 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Provisioned VetanOS HRMS identity mapping a Firebase Authentication UID to a single tenant, employee record, RBAC role, and activation status.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Primary corporate email address associated with the Firebase user.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Full display name shown in the HRMS workspace.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "tenantId": {
+          "type": "string",
+          "description": "Tenant identifier scoping all HRMS data access (e.g., meridian-cloud, apex-fintech).",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeId": {
+          "type": "string",
+          "description": "Linked employee record identifier within the tenant.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Server-provisioned RBAC role.",
+          "enum": [
+            "SUPER_ADMIN",
+            "TENANT_ADMIN",
+            "HR_ADMIN",
+            "MANAGER",
+            "PAYROLL_ADMIN",
+            "PAYROLL_REVIEWER",
+            "EMPLOYEE"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "description": "Account activation status; only ACTIVE users may access the workspace.",
+          "enum": [
+            "ACTIVE",
+            "INACTIVE",
+            "SUSPENDED"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was provisioned."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "tenantId",
+        "employeeId",
+        "role",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Provisioned HRMS user identity profiles keyed by Firebase Auth UID. Strictly tenant-isolated and role-validated."
+    }
+  }
+}

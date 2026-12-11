@@ -5,7 +5,7 @@ import {
   todayIsoIst,
 } from '../utils/istDate';
 
-export type TenantId = 'meridian-cloud' | 'apex-fintech';
+export type TenantId = 'meridian-cloud' | 'apex-fintech' | (string & {});
 
 export type RoleCode =
   | 'SUPER_ADMIN'

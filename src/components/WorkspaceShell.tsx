@@ -7,6 +7,7 @@ import {
   Clock,
   Command,
   ExternalLink,
+  FlaskConical,
   IndianRupee,
   LayoutDashboard,
   LogOut,
@@ -15,6 +16,7 @@ import {
   PanelLeftOpen,
   RotateCcw,
   Search,
+  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -24,6 +26,8 @@ import { ModalDialog, PopoverMenu } from './ui';
 
 interface WorkspaceShellProps {
   store: HrmsStore;
+  onSignOut: () => void;
+  onExitDemo: () => void;
   children: React.ReactNode;
 }
 
@@ -50,7 +54,12 @@ const MODULE_TITLES: Record<WorkspaceModule, string> = {
   payroll: 'India Payroll Pipeline',
 };
 
-export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
+export function WorkspaceShell({
+  store,
+  onSignOut,
+  onExitDemo,
+  children,
+}: WorkspaceShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -136,16 +145,31 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
           setCmdOpen(false);
         },
       },
-      {
-        id: 'act-reset',
-        group: 'Quick Actions',
-        title: 'Reset Seeded Demo Data',
-        subtitle: 'Restore Meridian Cloud & Apex FinTech records',
-        action: () => {
-          store.resetDemoData();
-          setCmdOpen(false);
-        },
-      },
+      ...(store.isDemoPreview
+        ? [
+            {
+              id: 'act-reset',
+              group: 'Quick Actions',
+              title: 'Reset Seeded Demo Data',
+              subtitle: 'Restore Meridian Cloud & Apex FinTech records',
+              action: () => {
+                store.resetDemoData();
+                setCmdOpen(false);
+              },
+            },
+          ]
+        : [
+            {
+              id: 'act-signout',
+              group: 'Account',
+              title: 'Sign Out of VetanOS',
+              subtitle: 'End your authenticated Firebase session',
+              action: () => {
+                setCmdOpen(false);
+                onSignOut();
+              },
+            },
+          ]),
     ];
 
     const all = [...moduleEntries, ...quickEntries, ...empEntries];
@@ -156,7 +180,7 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
         item.subtitle.toLowerCase().includes(q) ||
         item.group.toLowerCase().includes(q)
     );
-  }, [cmdQuery, store]);
+  }, [cmdQuery, onSignOut, store]);
 
   useEffect(() => {
     setCmdSelectedIdx(0);
@@ -219,13 +243,15 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
         {!collapsed ? (
           <div className="px-4 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc]">
             <div className="text-[11px] uppercase tracking-[0.1em] text-[#7b7f8a] mb-0.5">
-              Active Tenant
+              {store.isLiveAuthenticated ? 'Provisioned Tenant' : 'Demo Preview Tenant'}
             </div>
             <div className="text-[14px] font-medium text-[#14161c] truncate">
               {store.persona.tenantName}
             </div>
-            <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-              {store.allTenantEmployees.length} employees · INR (₹)
+            <div className="text-[12px] text-[#7b7f8a] tabular-nums truncate">
+              {store.isLiveAuthenticated
+                ? `Tenant ID: ${store.tenantId}`
+                : `${store.allTenantEmployees.length} sample employees · INR (₹)`}
             </div>
           </div>
         ) : (
@@ -299,7 +325,7 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
         </nav>
       </div>
 
-      {/* Bottom Persona + Utility Footer */}
+      {/* Bottom Identity + Utility Footer */}
       {!collapsed ? (
         <div className="border-t border-[#e6e7ea] p-3.5 space-y-2">
           <div className="px-1">
@@ -307,43 +333,67 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
               {store.persona.name}
             </div>
             <div className="text-[12px] text-[#7b7f8a] truncate">{store.persona.roleLabel}</div>
+            {store.isLiveAuthenticated && (
+              <div className="text-[11px] text-[#2b8bf2] truncate mt-0.5">
+                {store.persona.email}
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 pt-1">
-            <button
-              type="button"
-              onClick={store.resetDemoData}
-              className="h-[34px] px-2 border border-[#e6e7ea] hover:border-[#14161c] text-[12px] font-medium text-[#14161c] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => store.setView('login')}
-              className="h-[34px] px-2 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] text-[12px] font-medium text-[#14161c] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Switch Role</span>
-            </button>
-          </div>
+          {store.isDemoPreview ? (
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={store.resetDemoData}
+                className="h-[34px] px-2 border border-[#e6e7ea] hover:border-[#14161c] text-[12px] font-medium text-[#14161c] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset</span>
+              </button>
+              <button
+                type="button"
+                onClick={onExitDemo}
+                className="h-[34px] px-2 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] text-[12px] font-medium text-[#14161c] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Exit Demo</span>
+              </button>
+            </div>
+          ) : (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full h-[36px] px-3 border border-[#e6e7ea] hover:border-[#14161c] text-[12.5px] font-medium text-[#14161c] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="border-t border-[#e6e7ea] py-3 flex flex-col items-center gap-2">
+          {store.isDemoPreview && (
+            <button
+              type="button"
+              onClick={store.resetDemoData}
+              title="Reset Demo Data"
+              aria-label="Reset Demo Data"
+              className="w-9 h-9 border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={store.resetDemoData}
-            title="Reset Demo Data"
-            aria-label="Reset Demo Data"
-            className="w-9 h-9 border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => store.setView('login')}
-            title={`Switch Role (${store.persona.name})`}
-            aria-label="Switch Role"
+            onClick={store.isDemoPreview ? onExitDemo : onSignOut}
+            title={
+              store.isDemoPreview
+                ? `Exit Demo Preview (${store.persona.name})`
+                : `Sign Out (${store.persona.email})`
+            }
+            aria-label={store.isDemoPreview ? 'Exit Demo Preview' : 'Sign Out'}
             className="w-9 h-9 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] text-[#14161c] flex items-center justify-center cursor-pointer transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -516,64 +566,106 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
                 </div>
               </PopoverMenu>
 
-              {/* Quick Role Switcher Popover */}
-              <PopoverMenu
-                open={roleMenuOpen}
-                onClose={() => setRoleMenuOpen(false)}
-                panelClassName="w-[290px]"
-                trigger={
+              {/* Role Display: Demo Preview allows persona switching; Live Auth enforces fixed provisioned role */}
+              {store.isDemoPreview ? (
+                <PopoverMenu
+                  open={roleMenuOpen}
+                  onClose={() => setRoleMenuOpen(false)}
+                  panelClassName="w-[290px]"
+                  trigger={
+                    <button
+                      type="button"
+                      aria-expanded={roleMenuOpen}
+                      aria-haspopup="menu"
+                      onClick={() => {
+                        setRoleMenuOpen((o) => !o);
+                        setNotifOpen(false);
+                      }}
+                      className="h-[36px] px-3 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                    >
+                      <span className="hidden sm:inline">Demo: {store.persona.roleLabel}</span>
+                      <span className="sm:hidden">Demo Role</span>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  }
+                >
+                  <div className="px-3.5 py-2.5 border-b border-[#e6e7ea] text-[12px] text-[#7b7f8a]">
+                    Demo Preview Persona Switch ({activeEntityLabel})
+                  </div>
+                  <div className="divide-y divide-[#e6e7ea] max-h-[340px] overflow-y-auto">
+                    {PERSONAS.map((p) => {
+                      const isCur = p.id === store.persona.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            store.signInAs(p.id, store.activeModule);
+                            setRoleMenuOpen(false);
+                          }}
+                          className={`w-full text-left px-3.5 py-2.5 hover:bg-[#f5f8fd] transition-colors cursor-pointer ${
+                            isCur ? 'bg-[#f2f7fe]' : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[13.5px] font-medium text-[#14161c]">
+                              {p.roleLabel}
+                            </span>
+                            {isCur && (
+                              <span className="text-[11px] font-medium text-[#2b8bf2]">Active</span>
+                            )}
+                          </div>
+                          <div className="text-[12px] text-[#7b7f8a]">
+                            {p.name} · {p.tenantName}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </PopoverMenu>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <div
+                    title={`Authenticated role: ${store.persona.role} · Tenant: ${store.tenantId}`}
+                    className="h-[36px] px-3 border border-[#cce2fc] bg-[#f2f7fe] text-[#14161c] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#2b8bf2] shrink-0" />
+                    <span className="hidden sm:inline">{store.persona.roleLabel}</span>
+                    <span className="sm:hidden">{store.persona.role}</span>
+                  </div>
                   <button
                     type="button"
-                    aria-expanded={roleMenuOpen}
-                    aria-haspopup="menu"
-                    onClick={() => {
-                      setRoleMenuOpen((o) => !o);
-                      setNotifOpen(false);
-                    }}
-                    className="h-[36px] px-3 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                    onClick={onSignOut}
+                    className="h-[36px] px-3 border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                   >
-                    <span className="hidden sm:inline">{store.persona.roleLabel}</span>
-                    <span className="sm:hidden">Role</span>
-                    <ChevronDown className="w-3.5 h-3.5" />
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">Sign Out</span>
                   </button>
-                }
-              >
-                <div className="px-3.5 py-2.5 border-b border-[#e6e7ea] text-[12px] text-[#7b7f8a]">
-                  Instant Demo Role &amp; Tenant Switch ({activeEntityLabel})
                 </div>
-                <div className="divide-y divide-[#e6e7ea] max-h-[340px] overflow-y-auto">
-                  {PERSONAS.map((p) => {
-                    const isCur = p.id === store.persona.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          store.signInAs(p.id, store.activeModule);
-                          setRoleMenuOpen(false);
-                        }}
-                        className={`w-full text-left px-3.5 py-2.5 hover:bg-[#f5f8fd] transition-colors cursor-pointer ${
-                          isCur ? 'bg-[#f2f7fe]' : ''
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-[13.5px] font-medium text-[#14161c]">
-                            {p.roleLabel}
-                          </span>
-                          {isCur && (
-                            <span className="text-[11px] font-medium text-[#2b8bf2]">Active</span>
-                          )}
-                        </div>
-                        <div className="text-[12px] text-[#7b7f8a]">
-                          {p.name} · {p.tenantName}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </PopoverMenu>
+              )}
             </div>
           </header>
+
+          {/* Explicit Demo Preview Isolation Banner */}
+          {store.isDemoPreview && (
+            <div className="px-4 md:px-6 py-2.5 border-b border-[#f3d19e] bg-[#fff9eb] flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[#14161c] no-print">
+              <div className="flex items-center gap-2">
+                <FlaskConical className="w-3.5 h-3.5 text-[#b45309] shrink-0" />
+                <span>
+                  <strong className="font-medium">Demo Preview Mode</strong> — Offline local sample
+                  data in browser storage. Not connected to live Firestore records or a real
+                  employee account.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onExitDemo}
+                className="text-[12px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] underline underline-offset-2 cursor-pointer whitespace-nowrap"
+              >
+                Exit Demo &amp; Sign In
+              </button>
+            </div>
+          )}
 
           {/* Active Module Content */}
           <main className="flex-1 p-5 md:p-8 bg-white workspace-main-content">{children}</main>

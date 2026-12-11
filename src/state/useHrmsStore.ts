@@ -6,6 +6,7 @@ import {
   LeaveTypeCode,
   NotificationItem,
   PERSONAS,
+  PayrollRunState,
   PayrollStage,
   Persona,
   SeedDataset,
@@ -13,6 +14,7 @@ import {
   TenantId,
   createInitialSeedData,
 } from '../data/vetanosSeed';
+import type { SessionMode } from '../context/AuthContext';
 import {
   addDaysIsoIst,
   currentFiscalYearLabelIst,
@@ -150,7 +152,12 @@ function loadPersisted(): PersistedData {
   return createInitialSeedData();
 }
 
-export function useHrmsStore() {
+export interface HrmsStoreAuthContext {
+  mode: SessionMode;
+  authenticatedPersona: Persona | null;
+}
+
+export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
   const initialRoute = useMemo(() => parseHashRoute(), []);
   const [data, setData] = useState<PersistedData>(() => loadPersisted());
   const dataRef = useRef<PersistedData>(data);
@@ -161,6 +168,11 @@ export function useHrmsStore() {
   const [personaId, setPersonaId] = useState<string>(() => loadSessionPersonaId());
   const [entityFilter, setEntityFilter] = useState<string>('ALL');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const sessionMode: SessionMode = authContext?.mode ?? 'demo_preview';
+  const isLiveAuthenticated =
+    sessionMode === 'live' && Boolean(authContext?.authenticatedPersona);
+  const isDemoPreview = sessionMode === 'demo_preview';
 
   const todayIso = todayIsoIst();
 
@@ -218,17 +230,20 @@ export function useHrmsStore() {
   }, [data]);
 
   useEffect(() => {
+    if (!isDemoPreview) return;
     try {
       localStorage.setItem(SESSION_KEY, personaId);
     } catch {
       // ignore storage quota issues
     }
-  }, [personaId]);
+  }, [isDemoPreview, personaId]);
 
-  const persona: Persona = useMemo(
-    () => PERSONAS.find((p) => p.id === personaId) ?? PERSONAS[0],
-    [personaId]
-  );
+  const persona: Persona = useMemo(() => {
+    if (isLiveAuthenticated && authContext?.authenticatedPersona) {
+      return authContext.authenticatedPersona;
+    }
+    return PERSONAS.find((p) => p.id === personaId) ?? PERSONAS[0];
+  }, [authContext?.authenticatedPersona, isLiveAuthenticated, personaId]);
 
   const tenantId: TenantId = persona.tenantId;
 
@@ -258,6 +273,14 @@ export function useHrmsStore() {
 
   const signInAs = useCallback(
     (id: string, targetModule: WorkspaceModule = 'dashboard') => {
+      // Authenticated Firebase users can never switch roles or tenants via demo persona selection.
+      if (isLiveAuthenticated) {
+        pushToast(
+          'Role switching unavailable',
+          'Authenticated accounts use their provisioned Firestore tenant and role.'
+        );
+        return;
+      }
       const next = PERSONAS.find((p) => p.id === id) ?? PERSONAS[0];
       if (next.tenantId !== tenantId) {
         setEntityFilter('ALL');
@@ -266,9 +289,9 @@ export function useHrmsStore() {
       setActiveModuleState(targetModule);
       setViewState('workspace');
       syncHash('workspace', targetModule);
-      pushToast(`Signed in as ${next.name}`, `${next.roleLabel} · ${next.tenantName}`);
+      pushToast(`Demo Preview: ${next.name}`, `${next.roleLabel} · ${next.tenantName}`);
     },
-    [pushToast, syncHash, tenantId]
+    [isLiveAuthenticated, pushToast, syncHash, tenantId]
   );
 
   const commitData = useCallback((next: PersistedData) => {
@@ -375,7 +398,16 @@ export function useHrmsStore() {
     [data, entityFilter, persona]
   );
 
-  const payrollRun = data.payrollByTenant[tenantId];
+  const payrollRun: PayrollRunState = useMemo(() => {
+    return (
+      data.payrollByTenant[tenantId] ?? {
+        monthLabel: currentMonthLabelIst(),
+        stage: 'DRAFT',
+        lastUpdated: `${todayDisplayIst()}, 09:00 IST`,
+        lopDaysByEmployee: {},
+      }
+    );
+  }, [data.payrollByTenant, tenantId]);
   const payrollInputsEditable = isPayrollInputsEditable(payrollRun.stage);
   const payrollImmutable = isPayrollImmutable(payrollRun.stage);
   const canReopenPayroll = canReopenPayrollToDraft(payrollRun.stage, canMakePayroll);
@@ -580,6 +612,9 @@ export function useHrmsStore() {
     activeModule,
     setActiveModule,
     openWorkspaceModule,
+    sessionMode,
+    isLiveAuthenticated,
+    isDemoPreview,
     persona,
     signInAs,
     tenantId,

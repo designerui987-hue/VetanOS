@@ -281,13 +281,13 @@ export function PayrollModule({ store }: PayrollModuleProps) {
               <Info className="w-4 h-4 text-[#2b8bf2] shrink-0 mt-0.5" />
               <span>{roleGuidance.message}</span>
             </div>
-            {roleGuidance.switchTarget && (
+            {store.isDemoPreview && roleGuidance.switchTarget && (
               <button
                 type="button"
                 onClick={() => store.signInAs(roleGuidance.switchTarget!.id, 'payroll')}
                 className="h-[34px] px-3.5 bg-white border border-[#2b8bf2] text-[#2b8bf2] hover:bg-[#2b8bf2] hover:text-white text-[12.5px] font-medium whitespace-nowrap cursor-pointer shrink-0 transition-colors"
               >
-                Switch to {roleGuidance.switchTarget.roleLabel}
+                Demo: Switch to {roleGuidance.switchTarget.roleLabel}
               </button>
             )}
           </div>

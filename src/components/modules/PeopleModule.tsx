@@ -1,13 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { GitFork, Plus, Search, Table2 } from 'lucide-react';
+import { GitFork, Pencil, Plus, Search, ShieldCheck, Table2 } from 'lucide-react';
 import {
   Employee,
+  EmployeeStatus,
   HALDEN_ASSETS,
   LEGAL_ENTITIES,
   TaxRegime,
   calculateIndianPayroll,
   formatINR,
 } from '../../data/vetanosSeed';
+import { useRbac } from '../../hooks/useRbac';
+import {
+  filterDemoEmployees,
+  resolveDemoPeopleScope,
+  scopeDemoEmployeesForPrincipal,
+} from '../../services/peopleDashboardService';
 import { HrmsStore } from '../../state/useHrmsStore';
 import {
   EmptyState,
@@ -31,10 +38,18 @@ function employeeStatusMeta(status: Employee['status']) {
 }
 
 export function PeopleModule({ store }: PeopleModuleProps) {
+  const rbac = useRbac(store.isDemoPreview ? store.persona : null);
+  const peopleScope = useMemo(() => resolveDemoPeopleScope(rbac.principal), [rbac.principal]);
+  const isSelfOnly = peopleScope === 'self';
+  const isTeamOnly = peopleScope === 'team';
+
+  const canCreateEmployee = rbac.can('people.create', { tenantId: store.tenantId });
+  const canUpdateEmployee = rbac.can('people.update', { tenantId: store.tenantId });
+
   const [subView, setSubView] = useState<'directory' | 'org'>('directory');
   const [query, setQuery] = useState('');
-  const [deptFilter, setDeptFilter] = useState<string>('ALL');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [deptFilter, setDeptFilter] = useState<Employee['department'] | 'ALL'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<EmployeeStatus | 'ALL'>('ALL');
   const [selectedEmpId, setSelectedEmpId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
 
@@ -50,25 +65,37 @@ export function PeopleModule({ store }: PeopleModuleProps) {
   const [newShift, setNewShift] = useState<Employee['shift']>('General IST (09:30–18:30)');
   const [formError, setFormError] = useState('');
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return store.employees.filter((e) => {
-      if (deptFilter !== 'ALL' && e.department !== deptFilter) return false;
-      if (statusFilter !== 'ALL' && e.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        e.name.toLowerCase().includes(q) ||
-        e.code.toLowerCase().includes(q) ||
-        e.designation.toLowerCase().includes(q) ||
-        e.email.toLowerCase().includes(q) ||
-        e.location.toLowerCase().includes(q)
-      );
-    });
-  }, [store.employees, query, deptFilter, statusFilter]);
+  // Edit Employee modal state (Demo Preview HR fields only; never alters tenant, role, or auth status)
+  const [editEmp, setEditEmp] = useState<Employee | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesig, setEditDesig] = useState('');
+  const [editDept, setEditDept] = useState<Employee['department']>('Platform Engineering');
+  const [editStatus, setEditStatus] = useState<EmployeeStatus>('ACTIVE');
+  const [editShift, setEditShift] = useState<Employee['shift']>('General IST (09:30–18:30)');
+  const [editManagerId, setEditManagerId] = useState<string>('');
+  const [editError, setEditError] = useState('');
 
+  // Strictly scope employees by TASK 04.1 RBAC (organization vs team vs self)
+  const scopedEmployees = useMemo(
+    () =>
+      scopeDemoEmployeesForPrincipal(rbac.principal, store.allTenantEmployees, store.employees),
+    [rbac.principal, store.allTenantEmployees, store.employees]
+  );
+
+  const filtered = useMemo(
+    () =>
+      filterDemoEmployees(scopedEmployees, {
+        query,
+        department: deptFilter,
+        employmentStatus: statusFilter,
+      }),
+    [deptFilter, query, scopedEmployees, statusFilter]
+  );
+
+  // Never allow selecting an employee outside the caller's authorized scope
   const selectedEmp = useMemo(
-    () => store.allTenantEmployees.find((e) => e.id === selectedEmpId) ?? null,
-    [store.allTenantEmployees, selectedEmpId]
+    () => scopedEmployees.find((e) => e.id === selectedEmpId) ?? null,
+    [scopedEmployees, selectedEmpId]
   );
 
   const selectedProfileMeta = useMemo(() => {
@@ -83,8 +110,23 @@ export function PeopleModule({ store }: PeopleModuleProps) {
     return { ent, manager, pay };
   }, [selectedEmp, store.allTenantEmployees, store.payrollRun.lopDaysByEmployee]);
 
+  const openEditModal = (emp: Employee) => {
+    setEditEmp(emp);
+    setEditName(emp.name);
+    setEditDesig(emp.designation);
+    setEditDept(emp.department);
+    setEditStatus(emp.status);
+    setEditShift(emp.shift);
+    setEditManagerId(emp.managerId ?? '');
+    setEditError('');
+  };
+
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreateEmployee) {
+      setFormError('You do not have permission to onboard employees.');
+      return;
+    }
     if (!newName.trim() || !newDesig.trim()) {
       setFormError('Full name and designation are required.');
       return;
@@ -116,12 +158,39 @@ export function PeopleModule({ store }: PeopleModuleProps) {
     setNewDesig('');
   };
 
+  const handleEditSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editEmp || !canUpdateEmployee) return;
+    if (!editName.trim() || !editDesig.trim()) {
+      setEditError('Full name and designation are required.');
+      return;
+    }
+    const res = store.updateEmployee(editEmp.id, {
+      name: editName,
+      designation: editDesig,
+      department: editDept,
+      status: editStatus,
+      shift: editShift,
+      managerId: editManagerId || null,
+    });
+    if (!res.ok) {
+      setEditError(res.detail || res.title);
+      return;
+    }
+    setEditEmp(null);
+    setEditError('');
+  };
+
   // Recursive org tree renderer
   const renderOrgBranch = (managerId: string | null, depth = 0): React.ReactNode => {
     const children = filtered.filter((e) => e.managerId === managerId);
     if (children.length === 0) return null;
     return (
-      <div className={depth === 0 ? 'space-y-4' : 'mt-3 pl-5 sm:pl-6 border-l border-[#e6e7ea] space-y-3'}>
+      <div
+        className={
+          depth === 0 ? 'space-y-4' : 'mt-3 pl-5 sm:pl-6 border-l border-[#e6e7ea] space-y-3'
+        }
+      >
         {children.map((emp) => {
           const directReports = filtered.filter((c) => c.managerId === emp.id).length;
           const ent = LEGAL_ENTITIES.find((le) => le.id === emp.entityId);
@@ -172,24 +241,39 @@ export function PeopleModule({ store }: PeopleModuleProps) {
 
   const filteredIds = new Set(filtered.map((e) => e.id));
   const orgRoots = filtered.filter((e) => !e.managerId || !filteredIds.has(e.managerId));
+  const effectiveSubView: 'directory' | 'org' = isSelfOnly ? 'directory' : subView;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={`Core HR · ${store.employees.length} employees in scope`}
-        title="People Directory & Org Chart"
+        eyebrow={
+          isSelfOnly
+            ? 'Core HR · Employee Self-Service Profile'
+            : isTeamOnly
+              ? `Core HR · My Reporting Team (${scopedEmployees.length} in scope)`
+              : `Core HR · ${scopedEmployees.length} employees in scope`
+        }
+        title={
+          isSelfOnly
+            ? 'My Employee Profile'
+            : isTeamOnly
+              ? 'My Team Directory'
+              : 'People Directory & Org Chart'
+        }
         actions={
           <>
-            <SegmentedControl
-              ariaLabel="People view mode"
-              value={subView}
-              onChange={setSubView}
-              options={[
-                { value: 'directory', label: 'Directory', icon: <Table2 className="w-3.5 h-3.5" /> },
-                { value: 'org', label: 'Org Chart', icon: <GitFork className="w-3.5 h-3.5" /> },
-              ]}
-            />
-            {store.canManagePeople && (
+            {!isSelfOnly && (
+              <SegmentedControl
+                ariaLabel="People view mode"
+                value={effectiveSubView}
+                onChange={setSubView}
+                options={[
+                  { value: 'directory', label: 'Directory', icon: <Table2 className="w-3.5 h-3.5" /> },
+                  { value: 'org', label: 'Org Chart', icon: <GitFork className="w-3.5 h-3.5" /> },
+                ]}
+              />
+            )}
+            {canCreateEmployee && (
               <button
                 type="button"
                 onClick={() => {
@@ -208,61 +292,81 @@ export function PeopleModule({ store }: PeopleModuleProps) {
         }
       />
 
-      {/* Filters Toolbar */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-        <div className="md:col-span-6 relative">
-          <Search className="w-4 h-4 text-[#7b7f8a] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            aria-label="Search employees"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by name, employee code, designation, or city..."
-            className="w-full h-[42px] pl-9 pr-3 border border-[#e6e7ea] text-[14px] focus:border-[#2b8bf2] focus:outline-none"
-          />
+      {isSelfOnly && (
+        <div className="border border-[#cce2fc] bg-[#f2f7fe] px-4 py-3 text-[13px] text-[#374151] flex items-start gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-[#2b8bf2] shrink-0 mt-0.5" />
+          <span>
+            Employee Self-Service Scope: Showing strictly your own employee profile. Directory
+            records for other employees are restricted by VetanOS RBAC policy.
+          </span>
         </div>
-        <div className="md:col-span-3">
-          <select
-            aria-label="Filter by department"
-            value={deptFilter}
-            onChange={(e) => setDeptFilter(e.target.value)}
-            className="w-full h-[42px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
-          >
-            <option value="ALL">All Departments</option>
-            <option value="Platform Engineering">Platform Engineering</option>
-            <option value="Product & Design">Product &amp; Design</option>
-            <option value="People & Culture">People &amp; Culture</option>
-            <option value="Finance & Payroll">Finance &amp; Payroll</option>
-          </select>
+      )}
+
+      {/* Filters Toolbar (hidden for self-only single-profile view) */}
+      {!isSelfOnly && (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="md:col-span-6 relative">
+            <Search className="w-4 h-4 text-[#7b7f8a] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              aria-label="Search employees"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by name, employee code, designation, or city..."
+              className="w-full h-[42px] pl-9 pr-3 border border-[#e6e7ea] text-[14px] focus:border-[#2b8bf2] focus:outline-none"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <select
+              aria-label="Filter by department"
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value as Employee['department'] | 'ALL')}
+              className="w-full h-[42px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
+            >
+              <option value="ALL">All Departments</option>
+              <option value="Platform Engineering">Platform Engineering</option>
+              <option value="Product & Design">Product &amp; Design</option>
+              <option value="People & Culture">People &amp; Culture</option>
+              <option value="Finance & Payroll">Finance &amp; Payroll</option>
+            </select>
+          </div>
+          <div className="md:col-span-3">
+            <select
+              aria-label="Filter by employment status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as EmployeeStatus | 'ALL')}
+              className="w-full h-[42px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
+            >
+              <option value="ALL">All Employment Statuses</option>
+              <option value="ACTIVE">Active</option>
+              <option value="PROBATION">Probation</option>
+              <option value="ON_LEAVE">On Leave</option>
+            </select>
+          </div>
         </div>
-        <div className="md:col-span-3">
-          <select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-full h-[42px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="ACTIVE">Active</option>
-            <option value="PROBATION">Probation</option>
-            <option value="ON_LEAVE">On Leave</option>
-          </select>
-        </div>
-      </div>
+      )}
 
       {/* Content */}
       {filtered.length === 0 ? (
         <EmptyState
-          message="No employees match the current search or department filters."
-          actionLabel="Clear Filters"
+          message={
+            scopedEmployees.length === 0
+              ? 'No employee record is linked to your current scope.'
+              : 'No employees match the current search or department filters.'
+          }
+          actionLabel={scopedEmployees.length > 0 ? 'Clear Filters' : undefined}
           actionVariant="primary"
-          onAction={() => {
-            setQuery('');
-            setDeptFilter('ALL');
-            setStatusFilter('ALL');
-          }}
+          onAction={
+            scopedEmployees.length > 0
+              ? () => {
+                  setQuery('');
+                  setDeptFilter('ALL');
+                  setStatusFilter('ALL');
+                }
+              : undefined
+          }
         />
-      ) : subView === 'directory' ? (
+      ) : effectiveSubView === 'directory' ? (
         <>
           {/* Mobile Stacked Cards */}
           <div className="md:hidden border border-[#e6e7ea] divide-y divide-[#e6e7ea]">
@@ -329,7 +433,7 @@ export function PeopleModule({ store }: PeopleModuleProps) {
 
           {/* Desktop Hairline Table */}
           <div className="hidden md:block border border-[#e6e7ea] overflow-x-auto">
-            <table className="w-full border-collapse text-left min-w-[760px]">
+            <table className="w-full border-collapse text-left min-w-[780px]">
               <thead>
                 <tr className="border-b border-[#e6e7ea] bg-[#fafbfc] text-[12px] font-medium text-[#7b7f8a]">
                   <th className="py-3 px-4">Employee</th>
@@ -337,7 +441,7 @@ export function PeopleModule({ store }: PeopleModuleProps) {
                   <th className="py-3 px-4">Legal Entity</th>
                   <th className="py-3 px-4">Tax Regime</th>
                   <th className="py-3 px-4 text-right">Annual CTC</th>
-                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Employment Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#e6e7ea] text-[14px]">
@@ -403,7 +507,8 @@ export function PeopleModule({ store }: PeopleModuleProps) {
       ) : (
         <div className="border border-[#e6e7ea] p-5 sm:p-6 bg-[#fafbfc] space-y-5">
           <div className="text-[13px] text-[#7b7f8a]">
-            Click any node to inspect Indian statutory profile, CTC breakdown, and leave balances.
+            Click any node to inspect Indian statutory profile, employment status, and leave
+            balances.
           </div>
           {orgRoots.map((root) => {
             const ent = LEGAL_ENTITIES.find((le) => le.id === root.entityId);
@@ -479,166 +584,343 @@ export function PeopleModule({ store }: PeopleModuleProps) {
           ) : undefined
         }
       >
-        {selectedEmp && selectedProfileMeta && (() => {
-          const canSeeComp = store.canViewCompensation(selectedEmp.id);
-          const hasRegimeRolePermission =
-            store.canMakePayroll ||
-            store.canManagePeople ||
-            selectedEmp.id === store.persona.employeeId;
-          const canToggleRegime = store.payrollInputsEditable && hasRegimeRolePermission;
+        {selectedEmp &&
+          selectedProfileMeta &&
+          (() => {
+            const canSeeComp = store.canViewCompensation(selectedEmp.id);
+            const hasRegimeRolePermission =
+              store.canMakePayroll ||
+              store.canManagePeople ||
+              selectedEmp.id === store.persona.employeeId;
+            const canToggleRegime = store.payrollInputsEditable && hasRegimeRolePermission;
+            const empSt = employeeStatusMeta(selectedEmp.status);
 
-          return (
-            <>
-              {/* Employment Metadata */}
-              <div className="grid grid-cols-2 gap-y-4 gap-x-4 text-[13.5px]">
-                <div>
-                  <div className="text-[12px] text-[#7b7f8a]">Legal Entity</div>
-                  <div className="font-medium text-[#14161c]">{selectedProfileMeta.ent?.name}</div>
-                </div>
-                <div>
-                  <div className="text-[12px] text-[#7b7f8a]">Department</div>
-                  <div className="font-medium text-[#14161c]">{selectedEmp.department}</div>
-                </div>
-                <div>
-                  <div className="text-[12px] text-[#7b7f8a]">Reporting Manager</div>
-                  <div className="font-medium text-[#14161c]">
-                    {selectedProfileMeta.manager?.name ?? 'Board / Top Level'}
+            return (
+              <>
+                {/* Separate Employment Status vs Account Access Status */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
+                  <div className="border border-[#e6e7ea] p-3 bg-[#fafbfc]">
+                    <div className="text-[11px] uppercase tracking-[0.08em] text-[#7b7f8a]">
+                      Employment Status
+                    </div>
+                    <div className="mt-1">
+                      <StatusLabel tone={empSt.tone}>{empSt.label}</StatusLabel>
+                    </div>
+                  </div>
+                  <div className="border border-[#e6e7ea] p-3 bg-[#fafbfc]">
+                    <div className="text-[11px] uppercase tracking-[0.08em] text-[#7b7f8a]">
+                      Account Access Status
+                    </div>
+                    <div className="mt-1">
+                      <StatusLabel tone="muted">Demo Preview (Separate)</StatusLabel>
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[12px] text-[#7b7f8a]">Joined</div>
-                  <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.joinDate}</div>
+
+                {canUpdateEmployee && (
+                  <div className="mb-4 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(selectedEmp)}
+                      className="h-[34px] px-3.5 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] text-[12.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Edit Employee Profile</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Employment Metadata */}
+                <div className="grid grid-cols-2 gap-y-4 gap-x-4 text-[13.5px]">
+                  <div>
+                    <div className="text-[12px] text-[#7b7f8a]">Legal Entity</div>
+                    <div className="font-medium text-[#14161c]">
+                      {selectedProfileMeta.ent?.name}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[12px] text-[#7b7f8a]">Department</div>
+                    <div className="font-medium text-[#14161c]">{selectedEmp.department}</div>
+                  </div>
+                  <div>
+                    <div className="text-[12px] text-[#7b7f8a]">Reporting Manager</div>
+                    <div className="font-medium text-[#14161c]">
+                      {selectedProfileMeta.manager?.name ?? 'Board / Top Level'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[12px] text-[#7b7f8a]">Joined</div>
+                    <div className="font-medium text-[#14161c] tabular-nums">
+                      {selectedEmp.joinDate}
+                    </div>
+                  </div>
+                  {canSeeComp ? (
+                    <>
+                      <div>
+                        <div className="text-[12px] text-[#7b7f8a]">PAN (Statutory)</div>
+                        <div className="font-medium text-[#14161c] tabular-nums">
+                          {selectedEmp.pan}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[12px] text-[#7b7f8a]">EPF UAN</div>
+                        <div className="font-medium text-[#14161c] tabular-nums">
+                          {selectedEmp.uan}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <div className="text-[12px] text-[#7b7f8a]">Work Email</div>
+                        <div className="font-medium text-[#14161c] truncate">
+                          {selectedEmp.email}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[12px] text-[#7b7f8a]">Location</div>
+                        <div className="font-medium text-[#14161c]">{selectedEmp.location}</div>
+                      </div>
+                    </>
+                  )}
                 </div>
+
                 {canSeeComp ? (
                   <>
-                    <div>
-                      <div className="text-[12px] text-[#7b7f8a]">PAN (Statutory)</div>
-                      <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.pan}</div>
+                    {/* Compensation & Tax Regime */}
+                    <div className="border-t border-[#e6e7ea] pt-5">
+                      <div className="flex items-center justify-between mb-3">
+                        <h3 className="text-[14.5px] font-medium text-[#14161c] m-0">
+                          Monthly INR Breakdown
+                        </h3>
+                        {canToggleRegime ? (
+                          <button
+                            type="button"
+                            onClick={() => store.toggleEmployeeTaxRegime(selectedEmp.id)}
+                            className="text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
+                          >
+                            Switch to {selectedEmp.taxRegime === 'NEW' ? 'Old' : 'New'} Regime
+                          </button>
+                        ) : hasRegimeRolePermission && !store.payrollInputsEditable ? (
+                          <span className="text-[12px] text-[#7b7f8a]">
+                            Regime read-only ({store.payrollRun.stage} cycle)
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="border border-[#e6e7ea] divide-y divide-[#e6e7ea] text-[13.5px]">
+                        <div className="px-3.5 py-2.5 flex justify-between">
+                          <span className="text-[#7b7f8a]">Annual CTC</span>
+                          <span className="font-medium tabular-nums">
+                            {formatINR(selectedEmp.annualCtc)}
+                          </span>
+                        </div>
+                        <div className="px-3.5 py-2.5 flex justify-between">
+                          <span className="text-[#7b7f8a]">Monthly Gross</span>
+                          <span className="tabular-nums">
+                            {formatINR(selectedProfileMeta.pay.grossMonthly)}
+                          </span>
+                        </div>
+                        <div className="px-3.5 py-2.5 flex justify-between">
+                          <span className="text-[#7b7f8a]">
+                            EPF + PT ({selectedProfileMeta.ent?.ptState}) + ESIC
+                          </span>
+                          <span className="tabular-nums">
+                            −
+                            {formatINR(
+                              selectedProfileMeta.pay.epfEmployee +
+                                selectedProfileMeta.pay.professionalTax +
+                                selectedProfileMeta.pay.esicEmployee
+                            )}
+                          </span>
+                        </div>
+                        <div className="px-3.5 py-2.5 flex justify-between">
+                          <span className="text-[#7b7f8a]">
+                            Monthly TDS ({selectedEmp.taxRegime})
+                          </span>
+                          <span className="tabular-nums">
+                            −{formatINR(selectedProfileMeta.pay.tdsMonthly)}
+                          </span>
+                        </div>
+                        <div className="px-3.5 py-2.5 flex justify-between bg-[#fafbfc] font-medium">
+                          <span>Estimated Monthly Net</span>
+                          <span className="text-[#2b8bf2] tabular-nums">
+                            {formatINR(selectedProfileMeta.pay.netPay)}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <div className="text-[12px] text-[#7b7f8a]">EPF UAN</div>
-                      <div className="font-medium text-[#14161c] tabular-nums">{selectedEmp.uan}</div>
+
+                    {/* Leave Balances */}
+                    <div className="border-t border-[#e6e7ea] pt-5">
+                      <h3 className="text-[14.5px] font-medium text-[#14161c] m-0 mb-3">
+                        Leave Balances (Days)
+                      </h3>
+                      <div className="grid grid-cols-4 border-t border-l border-[#e6e7ea] text-center">
+                        {(
+                          [
+                            ['PL', selectedEmp.leaveBalance.PL],
+                            ['CL', selectedEmp.leaveBalance.CL],
+                            ['SL', selectedEmp.leaveBalance.SL],
+                            ['CO', selectedEmp.leaveBalance.CO],
+                          ] as const
+                        ).map(([code, val]) => (
+                          <div key={code} className="p-3 border-r border-b border-[#e6e7ea]">
+                            <div className="text-[11.5px] text-[#7b7f8a]">{code}</div>
+                            <div className="text-[18px] font-medium text-[#14161c] tabular-nums">
+                              {val}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </>
                 ) : (
-                  <>
-                    <div>
-                      <div className="text-[12px] text-[#7b7f8a]">Work Email</div>
-                      <div className="font-medium text-[#14161c] truncate">{selectedEmp.email}</div>
+                  <div className="border-t border-[#e6e7ea] pt-5">
+                    <div className="p-4 border border-[#e6e7ea] bg-[#fafbfc] text-[13px] text-[#7b7f8a]">
+                      Compensation, statutory IDs (PAN/UAN), and leave balances are restricted to HR
+                      Admin, Payroll roles, direct managers, or the employee&apos;s own profile.
                     </div>
-                    <div>
-                      <div className="text-[12px] text-[#7b7f8a]">Location</div>
-                      <div className="font-medium text-[#14161c]">{selectedEmp.location}</div>
-                    </div>
-                  </>
+                  </div>
                 )}
-              </div>
-
-              {canSeeComp ? (
-                <>
-                  {/* Compensation & Tax Regime */}
-                  <div className="border-t border-[#e6e7ea] pt-5">
-                    <div className="flex items-center justify-between mb-3">
-                      <h3 className="text-[14.5px] font-medium text-[#14161c] m-0">
-                        Monthly INR Breakdown
-                      </h3>
-                      {canToggleRegime ? (
-                        <button
-                          type="button"
-                          onClick={() => store.toggleEmployeeTaxRegime(selectedEmp.id)}
-                          className="text-[12.5px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
-                        >
-                          Switch to {selectedEmp.taxRegime === 'NEW' ? 'Old' : 'New'} Regime
-                        </button>
-                      ) : hasRegimeRolePermission && !store.payrollInputsEditable ? (
-                        <span className="text-[12px] text-[#7b7f8a]">
-                          Regime read-only ({store.payrollRun.stage} cycle)
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="border border-[#e6e7ea] divide-y divide-[#e6e7ea] text-[13.5px]">
-                      <div className="px-3.5 py-2.5 flex justify-between">
-                        <span className="text-[#7b7f8a]">Annual CTC</span>
-                        <span className="font-medium tabular-nums">
-                          {formatINR(selectedEmp.annualCtc)}
-                        </span>
-                      </div>
-                      <div className="px-3.5 py-2.5 flex justify-between">
-                        <span className="text-[#7b7f8a]">Monthly Gross</span>
-                        <span className="tabular-nums">
-                          {formatINR(selectedProfileMeta.pay.grossMonthly)}
-                        </span>
-                      </div>
-                      <div className="px-3.5 py-2.5 flex justify-between">
-                        <span className="text-[#7b7f8a]">
-                          EPF + PT ({selectedProfileMeta.ent?.ptState}) + ESIC
-                        </span>
-                        <span className="tabular-nums">
-                          −
-                          {formatINR(
-                            selectedProfileMeta.pay.epfEmployee +
-                              selectedProfileMeta.pay.professionalTax +
-                              selectedProfileMeta.pay.esicEmployee
-                          )}
-                        </span>
-                      </div>
-                      <div className="px-3.5 py-2.5 flex justify-between">
-                        <span className="text-[#7b7f8a]">Monthly TDS ({selectedEmp.taxRegime})</span>
-                        <span className="tabular-nums">
-                          −{formatINR(selectedProfileMeta.pay.tdsMonthly)}
-                        </span>
-                      </div>
-                      <div className="px-3.5 py-2.5 flex justify-between bg-[#fafbfc] font-medium">
-                        <span>Estimated Monthly Net</span>
-                        <span className="text-[#2b8bf2] tabular-nums">
-                          {formatINR(selectedProfileMeta.pay.netPay)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Leave Balances */}
-                  <div className="border-t border-[#e6e7ea] pt-5">
-                    <h3 className="text-[14.5px] font-medium text-[#14161c] m-0 mb-3">
-                      Leave Balances (Days)
-                    </h3>
-                    <div className="grid grid-cols-4 border-t border-l border-[#e6e7ea] text-center">
-                      {(
-                        [
-                          ['PL', selectedEmp.leaveBalance.PL],
-                          ['CL', selectedEmp.leaveBalance.CL],
-                          ['SL', selectedEmp.leaveBalance.SL],
-                          ['CO', selectedEmp.leaveBalance.CO],
-                        ] as const
-                      ).map(([code, val]) => (
-                        <div key={code} className="p-3 border-r border-b border-[#e6e7ea]">
-                          <div className="text-[11.5px] text-[#7b7f8a]">{code}</div>
-                          <div className="text-[18px] font-medium text-[#14161c] tabular-nums">
-                            {val}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="border-t border-[#e6e7ea] pt-5">
-                  <div className="p-4 border border-[#e6e7ea] bg-[#fafbfc] text-[13px] text-[#7b7f8a]">
-                    Compensation, statutory IDs (PAN/UAN), and leave balances are restricted to HR Admin, Payroll roles, or the employee&apos;s own profile.
-                  </div>
-                </div>
-              )}
-            </>
-          );
-        })()}
+              </>
+            );
+          })()}
       </SlideOverDrawer>
+
+      {/* ================= EDIT EMPLOYEE MODAL (DEMO PREVIEW) ================= */}
+      <ModalDialog
+        open={Boolean(editEmp)}
+        onClose={() => setEditEmp(null)}
+        title={`Edit Employee — ${editEmp?.code ?? ''}`}
+        subtitle="Employment status updates do not modify Firebase authentication access status."
+        maxWidthClass="max-w-[520px]"
+      >
+        <form onSubmit={handleEditSubmit} className="space-y-3.5" noValidate>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label htmlFor="edit-emp-name" className="block text-[12.5px] font-medium mb-1">
+                Full name
+              </label>
+              <input
+                id="edit-emp-name"
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full h-[40px] px-3 border border-[#e6e7ea] text-[14px] focus:border-[#2b8bf2] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="edit-emp-desig" className="block text-[12.5px] font-medium mb-1">
+                Designation
+              </label>
+              <input
+                id="edit-emp-desig"
+                type="text"
+                value={editDesig}
+                onChange={(e) => setEditDesig(e.target.value)}
+                className="w-full h-[40px] px-3 border border-[#e6e7ea] text-[14px] focus:border-[#2b8bf2] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label htmlFor="edit-emp-dept" className="block text-[12.5px] font-medium mb-1">
+                Department
+              </label>
+              <select
+                id="edit-emp-dept"
+                value={editDept}
+                onChange={(e) => setEditDept(e.target.value as Employee['department'])}
+                className="w-full h-[40px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
+              >
+                <option value="Platform Engineering">Platform Engineering</option>
+                <option value="Product & Design">Product &amp; Design</option>
+                <option value="People & Culture">People &amp; Culture</option>
+                <option value="Finance & Payroll">Finance &amp; Payroll</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="edit-emp-status" className="block text-[12.5px] font-medium mb-1">
+                Employment Status
+              </label>
+              <select
+                id="edit-emp-status"
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value as EmployeeStatus)}
+                className="w-full h-[40px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
+              >
+                <option value="ACTIVE">Active</option>
+                <option value="PROBATION">Probation</option>
+                <option value="ON_LEAVE">On Leave</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label htmlFor="edit-emp-mgr" className="block text-[12.5px] font-medium mb-1">
+                Reporting Manager
+              </label>
+              <select
+                id="edit-emp-mgr"
+                value={editManagerId}
+                onChange={(e) => setEditManagerId(e.target.value)}
+                className="w-full h-[40px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
+              >
+                <option value="">Board / Top Level</option>
+                {store.allTenantEmployees
+                  .filter((e) => e.id !== editEmp?.id)
+                  .map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} ({emp.code})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="edit-emp-shift" className="block text-[12.5px] font-medium mb-1">
+                Shift
+              </label>
+              <select
+                id="edit-emp-shift"
+                value={editShift}
+                onChange={(e) => setEditShift(e.target.value as Employee['shift'])}
+                className="w-full h-[40px] px-3 border border-[#e6e7ea] text-[14px] bg-white focus:border-[#2b8bf2] focus:outline-none"
+              >
+                <option value="General IST (09:30–18:30)">General IST</option>
+                <option value="Hybrid Flex (10:00–19:00)">Hybrid Flex</option>
+                <option value="Product Core (09:00–18:00)">Product Core</option>
+              </select>
+            </div>
+          </div>
+
+          {editError && <p className="text-[13px] text-[#dc2626] m-0">{editError}</p>}
+
+          <div className="pt-2 flex justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setEditEmp(null)}
+              className="h-[42px] px-4 border border-[#e6e7ea] hover:border-[#14161c] text-[14px] font-medium text-[#14161c] cursor-pointer transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="h-[42px] px-6 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium cursor-pointer transition-colors"
+            >
+              Save Profile
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
 
       {/* ================= ADD EMPLOYEE MODAL ================= */}
       <ModalDialog
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add New Employee"
-        subtitle="Automatically provisions statutory UAN, shift schedule, and payroll record."
+        title="Add New Employee (Demo Preview)"
+        subtitle="Creates a local Demo Preview employee record only (does not create a Firebase Auth account)."
         maxWidthClass="max-w-[520px]"
       >
         <form onSubmit={handleAddSubmit} className="space-y-3.5" noValidate>

@@ -2,6 +2,7 @@ import {
   ApprovalStatus,
   AttendanceRecord,
   Employee,
+  EmployeeStatus,
   LeaveRequest,
   LeaveTypeCode,
   NotificationItem,
@@ -30,6 +31,7 @@ export interface DomainTransitionResult {
 
 export interface RoleCapabilities {
   canManagePeople: boolean;
+  canUpdatePeople: boolean;
   canApproveLeave: boolean;
   canViewAllPayroll: boolean;
   canMakePayroll: boolean;
@@ -42,6 +44,7 @@ export interface RoleCapabilities {
 export function getRoleCapabilities(persona: Persona): RoleCapabilities {
   return {
     canManagePeople: roleHasPermission(persona.role, 'people.create'),
+    canUpdatePeople: roleHasPermission(persona.role, 'people.update'),
     canApproveLeave: roleHasPermission(persona.role, 'leave.approve'),
     canViewAllPayroll: roleHasPermission(persona.role, 'payroll.view_all'),
     canMakePayroll: roleHasPermission(persona.role, 'payroll.prepare'),
@@ -1115,5 +1118,139 @@ export function clockToggleSelfTransition(
     ok: true,
     title: 'Shift resumed',
     detail: `Active check-in reopened for ${formatIsoDateDisplay(todayIso)}.`,
+  };
+}
+
+// ============================================================================
+// 5. PEOPLE FOUNDATION — DEMO PREVIEW EMPLOYEE PROFILE UPDATE
+// ============================================================================
+
+export interface EmployeeProfileEditInput {
+  name: string;
+  designation: string;
+  department: Employee['department'];
+  status: EmployeeStatus;
+  shift: Employee['shift'];
+  managerId: string | null;
+  /** Rejected if supplied with a different tenantId (tenant reassignment prohibited). */
+  tenantId?: TenantId;
+}
+
+const VALID_EMPLOYMENT_STATUSES: readonly EmployeeStatus[] = ['ACTIVE', 'PROBATION', 'ON_LEAVE'];
+
+/**
+ * Updates editable HR employment fields on a Demo Preview employee record.
+ * - Strictly enforces `people.update` permission and tenant isolation.
+ * - Rejects tenant reassignment and invalid/circular reporting manager links.
+ * - Does NOT alter authentication account access status (employment status is separate).
+ */
+export function updateEmployeeTransition(
+  state: SeedDataset,
+  persona: Persona,
+  employeeId: string,
+  input: EmployeeProfileEditInput
+): DomainTransitionResult {
+  if (!roleHasPermission(persona.role, 'people.update')) {
+    return {
+      state,
+      ok: false,
+      title: 'Permission required',
+      detail: 'Only authorized HR or Tenant Administrators can edit employee records.',
+    };
+  }
+
+  const tenantId = persona.tenantId;
+  const target = state.employees.find((e) => e.id === employeeId && e.tenantId === tenantId);
+  if (!target) {
+    return {
+      state,
+      ok: false,
+      title: 'Employee not found',
+      detail: 'Employee does not belong to the active tenant.',
+    };
+  }
+
+  if (input.tenantId !== undefined && input.tenantId !== target.tenantId) {
+    return {
+      state,
+      ok: false,
+      title: 'Tenant reassignment prohibited',
+      detail: 'Employees cannot be reassigned across tenants.',
+    };
+  }
+
+  const cleanName = input.name.trim();
+  const cleanDesignation = input.designation.trim();
+  if (!cleanName || cleanName.length > 120 || !cleanDesignation || cleanDesignation.length > 120) {
+    return {
+      state,
+      ok: false,
+      title: 'Invalid employee details',
+      detail: 'Full name and designation are required (max 120 characters).',
+    };
+  }
+
+  if (!VALID_EMPLOYMENT_STATUSES.includes(input.status)) {
+    return {
+      state,
+      ok: false,
+      title: 'Invalid employment status',
+      detail: 'Employment status must be ACTIVE, PROBATION, or ON_LEAVE.',
+    };
+  }
+
+  const tenantEmployees = state.employees.filter((e) => e.tenantId === tenantId);
+  let resolvedManagerId: string | null = null;
+  if (input.managerId) {
+    if (input.managerId === target.id) {
+      return {
+        state,
+        ok: false,
+        title: 'Invalid reporting manager',
+        detail: 'An employee cannot report to themselves.',
+      };
+    }
+    const mgrExists = tenantEmployees.some((e) => e.id === input.managerId);
+    if (!mgrExists) {
+      return {
+        state,
+        ok: false,
+        title: 'Invalid reporting manager',
+        detail: 'Reporting manager must belong to the same tenant.',
+      };
+    }
+    if (isInReportingSubtree(tenantEmployees, target.id, input.managerId)) {
+      return {
+        state,
+        ok: false,
+        title: 'Circular reporting line',
+        detail: 'Selected manager currently reports under this employee.',
+      };
+    }
+    resolvedManagerId = input.managerId;
+  }
+
+  const updatedEmployees = state.employees.map((e) =>
+    e.id === employeeId && e.tenantId === tenantId
+      ? {
+          ...e,
+          name: cleanName,
+          designation: cleanDesignation,
+          department: input.department,
+          status: input.status,
+          shift: input.shift,
+          managerId: resolvedManagerId,
+        }
+      : e
+  );
+
+  return {
+    state: {
+      ...state,
+      employees: updatedEmployees,
+    },
+    ok: true,
+    title: 'Employee profile updated',
+    detail: `${cleanName} (${target.code}) updated. Employment status is managed independently of account login status.`,
   };
 }

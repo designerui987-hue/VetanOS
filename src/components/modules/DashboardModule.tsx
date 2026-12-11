@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
-import { ArrowRight, Check, Clock, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Clock, ShieldCheck, X } from 'lucide-react';
 import {
   HALDEN_ASSETS,
-  LEGAL_ENTITIES,
-  calculateIndianPayroll,
   formatINR,
   formatINRCompact,
 } from '../../data/vetanosSeed';
+import { useRbac } from '../../hooks/useRbac';
+import { buildDemoDashboardMetrics } from '../../services/peopleDashboardService';
 import {
   HrmsStore,
   formatIsoDateDisplay,
@@ -21,177 +21,224 @@ interface DashboardModuleProps {
 const AVATAR_POS = ['0% 0%', '100% 0%', '0% 100%', '100% 100%'];
 
 export function DashboardModule({ store }: DashboardModuleProps) {
+  const rbac = useRbac(store.isDemoPreview ? store.persona : null);
   const todayLabel = useMemo(() => todayDisplayIst(), []);
 
-  // Date-aware attendance KPI strictly for today (IST) and active scope
-  const checkedInTodaySet = useMemo(() => {
-    const ids = new Set<string>();
-    for (const a of store.todayAttendance) {
-      if (a.status === 'PRESENT' || a.status === 'WFH' || a.status === 'LATE') {
-        ids.add(a.employeeId);
-      }
-    }
-    return ids;
-  }, [store.todayAttendance]);
-
-  const presentCount = checkedInTodaySet.size;
-  const attendanceDenominator = store.isEmployeeSelfService ? 1 : store.employees.length;
-  const attendancePct =
-    attendanceDenominator > 0
-      ? Math.min(100, Math.round((presentCount / attendanceDenominator) * 100))
-      : 0;
+  const metrics = useMemo(
+    () =>
+      buildDemoDashboardMetrics({
+        principal: rbac.principal,
+        dataset: {
+          employees: store.allTenantEmployees,
+          attendance: store.attendance,
+          leaveRequests: store.leaveRequests,
+          notifications: store.notifications,
+          payrollByTenant: { [store.tenantId]: store.payrollRun },
+        },
+        entityFilter: store.entityFilter,
+        todayIso: store.todayIso,
+      }),
+    [
+      rbac.principal,
+      store.allTenantEmployees,
+      store.attendance,
+      store.entityFilter,
+      store.leaveRequests,
+      store.notifications,
+      store.payrollRun,
+      store.tenantId,
+      store.todayIso,
+    ]
+  );
 
   const pendingLeaves = store.dashboardPendingLeaves;
   const pendingRegs = store.dashboardPendingRegularizations;
   const totalPending = pendingLeaves.length + pendingRegs.length;
 
-  // Scope payroll KPI to self for Employee role so company-wide payroll is not exposed
-  const payrollScopeEmployees = useMemo(() => {
-    if (store.isEmployeeSelfService && store.persona.employeeId) {
-      return store.allTenantEmployees.filter((e) => e.id === store.persona.employeeId);
-    }
-    return store.employees;
-  }, [store.allTenantEmployees, store.employees, store.isEmployeeSelfService, store.persona.employeeId]);
+  const canClockSelf = rbac.can('attendance.check_in');
+  const canOpenPayroll = rbac.canAccessModule('payroll');
+  const canOpenPeople = rbac.canAccessModule('people');
+  const canOpenLeave = rbac.canAccessModule('leave');
+  const canOpenAttendance = rbac.canAccessModule('attendance');
 
-  const payrollSummaries = payrollScopeEmployees.map((emp) => {
-    const ent = LEGAL_ENTITIES.find((e) => e.id === emp.entityId);
-    const lop = store.payrollRun.lopDaysByEmployee[emp.id] ?? 0;
-    return calculateIndianPayroll(emp, ent, lop);
-  });
-
-  const totalNetPayout = payrollSummaries.reduce((acc, p) => acc + p.netPay, 0);
-  const totalStatutory = payrollSummaries.reduce(
-    (acc, p) =>
-      acc + p.epfEmployee + p.epfEmployer + p.esicEmployee + p.professionalTax + p.tdsMonthly,
-    0
+  const selfEmp = useMemo(
+    () =>
+      store.persona.employeeId
+        ? store.allTenantEmployees.find((e) => e.id === store.persona.employeeId) ?? null
+        : null,
+    [store.allTenantEmployees, store.persona.employeeId]
   );
-
-  const departments = [
-    'Platform Engineering',
-    'Product & Design',
-    'People & Culture',
-    'Finance & Payroll',
-  ] as const;
-
-  const deptCounts = departments.map((dept) => ({
-    name: dept,
-    short: dept.split(' ')[0],
-    count: store.employees.filter((e) => e.department === dept).length,
-  }));
-  const maxDept = Math.max(1, ...deptCounts.map((d) => d.count));
 
   // Strictly today's IST attendance record for the active persona
   const selfAtt = store.selfTodayAttendance;
   const isClockedIn = Boolean(selfAtt?.checkIn && !selfAtt?.checkOut);
 
+  if (metrics.scope === 'none') {
+    return (
+      <div className="space-y-6">
+        <PageHeader eyebrow="Workspace Overview" title="Dashboard Restricted" />
+        <div
+          role="alert"
+          className="border border-[#f5c2c7] bg-[#fff5f5] p-6 flex items-start gap-3"
+        >
+          <AlertTriangle className="w-5 h-5 text-[#dc2626] shrink-0 mt-0.5" />
+          <div>
+            <div className="text-[15px] font-medium text-[#14161c]">
+              Access Restricted — Dashboard Permission Required
+            </div>
+            <p className="text-[13.5px] text-[#4b5563] m-0 mt-1">
+              Your active role does not have permission to view dashboard summaries.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isSelfScope = metrics.scope === 'self';
+  const isTeamScope = metrics.scope === 'team';
+  const maxDept = Math.max(1, ...metrics.departmentCounts.map((d) => d.count));
+
+  const scopeLabel =
+    metrics.scope === 'organization'
+      ? 'Tenant Organization Scope'
+      : metrics.scope === 'team'
+        ? 'Reporting Team Scope'
+        : 'Employee Self-Service';
+
   return (
     <div className="space-y-8">
       <PageHeader
-        eyebrow={`${store.persona.roleLabel} · ${todayLabel} · ${store.payrollRun.monthLabel} Cycle (IST)`}
+        eyebrow={`${store.persona.roleLabel} · ${scopeLabel} · ${todayLabel} (IST)`}
         title={`Good day, ${store.persona.name.split(' ')[0]}`}
         actions={
           <>
-            <button
-              type="button"
-              onClick={store.clockToggleSelf}
-              className="h-[42px] px-5 border border-[#e6e7ea] hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <Clock className="w-4 h-4 text-[#2b8bf2]" />
-              <span>
-                {isClockedIn
-                  ? `Clock Out (In ${selfAtt?.checkIn})`
-                  : selfAtt?.checkOut
-                    ? `Resume Shift (Out ${selfAtt.checkOut})`
-                    : 'Clock In Now'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => store.setActiveModule('payroll')}
-              className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <span>{store.isEmployeeSelfService ? 'My Payslip' : 'Open Payroll Cycle'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            {canClockSelf && (
+              <button
+                type="button"
+                onClick={store.clockToggleSelf}
+                className="h-[42px] px-5 border border-[#e6e7ea] hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Clock className="w-4 h-4 text-[#2b8bf2]" />
+                <span>
+                  {isClockedIn
+                    ? `Clock Out (In ${selfAtt?.checkIn})`
+                    : selfAtt?.checkOut
+                      ? `Resume Shift (Out ${selfAtt.checkOut})`
+                      : 'Clock In Now'}
+                </span>
+              </button>
+            )}
+            {canOpenPayroll && (
+              <button
+                type="button"
+                onClick={() => store.setActiveModule('payroll')}
+                className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <span>{metrics.canViewOrgPayroll ? 'Open Payroll Cycle' : 'My Payslip'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
           </>
         }
       />
 
-      {/* 4-Column Flat Hairline KPI Strip */}
+      {/* 4-Column Flat Hairline KPI Strip — strictly scoped by TASK 04.1 RBAC */}
       <KpiStrip
         items={[
-          {
-            id: 'headcount',
-            label: 'Active Headcount',
-            value: store.employees.length,
-            sub: `${store.employees.filter((e) => e.status === 'PROBATION').length} on probation · ${
-              store.employees.filter((e) => e.status === 'ON_LEAVE').length
-            } on leave`,
-            onClick: () => store.setActiveModule('people'),
-          },
+          isSelfScope
+            ? {
+                id: 'self-profile',
+                label: 'Employment Status',
+                value: selfEmp?.status ?? 'ACTIVE',
+                sub: selfEmp
+                  ? `${selfEmp.code} · ${selfEmp.department}`
+                  : `Employee ID: ${store.persona.employeeId ?? 'Unassigned'}`,
+                subTone: 'ok',
+                onClick: canOpenPeople ? () => store.setActiveModule('people') : undefined,
+              }
+            : {
+                id: 'headcount',
+                label: isTeamScope ? 'My Team Headcount' : 'Active Headcount',
+                value: metrics.scopedEmployeeCount,
+                sub: `${metrics.probationCount} on probation · ${metrics.onLeaveCount} on leave`,
+                onClick: canOpenPeople ? () => store.setActiveModule('people') : undefined,
+              },
           {
             id: 'attendance',
-            label: `Attendance (${formatIsoDateDisplay(store.todayIso)})`,
-            value: `${attendancePct}%`,
-            sub: store.isEmployeeSelfService
+            label: isSelfScope
+              ? `My Attendance (${formatIsoDateDisplay(store.todayIso)})`
+              : isTeamScope
+                ? `Team Attendance (${formatIsoDateDisplay(store.todayIso)})`
+                : `Attendance (${formatIsoDateDisplay(store.todayIso)})`,
+            value: `${metrics.attendancePct}%`,
+            sub: isSelfScope
               ? selfAtt?.checkIn
                 ? `Checked in at ${selfAtt.checkIn} IST`
                 : 'Not checked in today'
-              : `${presentCount} of ${store.employees.length} checked in today`,
-            subTone: presentCount > 0 ? 'ok' : 'warn',
-            onClick: () => store.setActiveModule('attendance'),
+              : `${metrics.presentTodayCount} of ${metrics.attendanceDenominator} checked in today`,
+            subTone: metrics.presentTodayCount > 0 ? 'ok' : 'warn',
+            onClick: canOpenAttendance ? () => store.setActiveModule('attendance') : undefined,
           },
           {
             id: 'pending',
-            label: !store.canApproveLeave ? 'My Pending Requests' : 'Pending Approvals',
+            label: !store.canApproveLeave
+              ? 'My Pending Requests'
+              : isTeamScope
+                ? 'Team Pending Approvals'
+                : 'Pending Approvals',
             value: totalPending,
             sub: `${pendingLeaves.length} leave · ${pendingRegs.length} attendance`,
-            subTone: 'warn',
-            onClick: () => store.setActiveModule('leave'),
+            subTone: totalPending > 0 ? 'warn' : 'muted',
+            onClick: canOpenLeave ? () => store.setActiveModule('leave') : undefined,
           },
           {
             id: 'payroll',
-            label: store.isEmployeeSelfService
-              ? `${store.payrollRun.monthLabel} Est. Net`
-              : `${store.payrollRun.monthLabel} Net Payout`,
-            value: store.isEmployeeSelfService
-              ? formatINR(totalNetPayout)
-              : formatINRCompact(totalNetPayout),
-            sub: store.isEmployeeSelfService
-              ? `Cycle: ${store.payrollRun.stage} · Self-service payslip`
-              : `Stage: ${store.payrollRun.stage} · ${formatINRCompact(totalStatutory)} statutory`,
+            label: metrics.canViewOrgPayroll
+              ? `${store.payrollRun.monthLabel} Net Payout`
+              : `${store.payrollRun.monthLabel} My Est. Net`,
+            value: metrics.canViewOrgPayroll
+              ? formatINRCompact(metrics.totalNetPayout)
+              : formatINR(metrics.totalNetPayout),
+            sub: metrics.canViewOrgPayroll
+              ? `Stage: ${store.payrollRun.stage} · ${formatINRCompact(metrics.totalStatutory)} statutory`
+              : `Cycle: ${store.payrollRun.stage} · Personal payslip only`,
             subTone: 'accent',
-            onClick: () => store.setActiveModule('payroll'),
+            onClick: canOpenPayroll ? () => store.setActiveModule('payroll') : undefined,
           },
         ]}
       />
 
-      {/* Main 2-Column Split: Approval Queue + Department Distribution */}
+      {/* Main 2-Column Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-8">
         {/* Left: Actionable Approvals & Payroll Readiness */}
-        <div className="xl:col-span-7 space-y-6">
+        <div className={metrics.canViewDepartmentChart ? 'xl:col-span-7 space-y-6' : 'xl:col-span-12 space-y-6'}>
           <div className="border border-[#e6e7ea]">
             <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
               <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
                 {!store.canApproveLeave
                   ? 'My Pending Leave & Regularizations'
-                  : 'Action Queue — Leave & Attendance'}
+                  : isTeamScope
+                    ? 'Team Action Queue — Leave & Attendance'
+                    : 'Action Queue — Leave & Attendance'}
               </h2>
-              <button
-                type="button"
-                onClick={() => store.setActiveModule('leave')}
-                className="text-[13px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
-              >
-                View all
-              </button>
+              {canOpenLeave && (
+                <button
+                  type="button"
+                  onClick={() => store.setActiveModule('leave')}
+                  className="text-[13px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
+                >
+                  View all
+                </button>
+              )}
             </div>
 
             {totalPending === 0 ? (
               <EmptyState
                 bordered={false}
-                message="All leave and attendance regularization requests are cleared."
-                actionLabel="Open Leave Ledger"
-                onAction={() => store.setActiveModule('leave')}
+                message="All leave and attendance regularization requests in your scope are cleared."
+                actionLabel={canOpenLeave ? 'Open Leave Ledger' : undefined}
+                onAction={canOpenLeave ? () => store.setActiveModule('leave') : undefined}
               />
             ) : (
               <div className="divide-y divide-[#e6e7ea]">
@@ -246,7 +293,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                         </div>
                       ) : (
                         <StatusLabel tone="warn" className="shrink-0">
-                          {store.persona.role === 'MANAGER' ? 'Outside Team' : 'Awaiting Manager'}
+                          {isTeamScope ? 'Self / Outside Scope' : 'Awaiting Manager'}
                         </StatusLabel>
                       )}
                     </div>
@@ -294,7 +341,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
                         </div>
                       ) : (
                         <StatusLabel tone="warn" className="shrink-0">
-                          {store.persona.role === 'MANAGER' ? 'Outside Team' : 'Pending Review'}
+                          {isTeamScope ? 'Self / Outside Scope' : 'Pending Review'}
                         </StatusLabel>
                       )}
                     </div>
@@ -304,146 +351,186 @@ export function DashboardModule({ store }: DashboardModuleProps) {
             )}
           </div>
 
-          {/* Statutory Payroll Pipeline Status Bar */}
-          <div className="border border-[#e6e7ea] p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div>
-                <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
-                  {store.payrollRun.monthLabel} India Payroll Pipeline
-                </h2>
-                <div className="text-[12.5px] text-[#7b7f8a] tabular-nums">
-                  Last updated {store.payrollRun.lastUpdated}
-                  {!store.isEmployeeSelfService && ` · Exact Net: ${formatINR(totalNetPayout)}`}
+          {/* Statutory Payroll Pipeline Status Bar (Org payroll figures only for payroll.view_all) */}
+          {canOpenPayroll && (
+            <div className="border border-[#e6e7ea] p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
+                    {metrics.canViewOrgPayroll
+                      ? `${store.payrollRun.monthLabel} India Payroll Pipeline`
+                      : `${store.payrollRun.monthLabel} Payslip Cycle Status`}
+                  </h2>
+                  <div className="text-[12.5px] text-[#7b7f8a] tabular-nums">
+                    Last updated {store.payrollRun.lastUpdated}
+                    {metrics.canViewOrgPayroll && ` · Exact Net: ${formatINR(metrics.totalNetPayout)}`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => store.setActiveModule('payroll')}
+                  className="text-[13px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>{metrics.canViewOrgPayroll ? 'Manage cycle' : 'View my payslip'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-l border-[#e6e7ea]">
+                {[
+                  { key: 'CALCULATED', step: '01', label: 'Calculate' },
+                  { key: 'REVIEWED', step: '02', label: 'Checker Review' },
+                  { key: 'LOCKED', step: '03', label: 'Lock Cycle' },
+                  { key: 'EXPORTED', step: '04', label: 'Bank Export' },
+                ].map((st, idx) => {
+                  const order = ['DRAFT', 'CALCULATED', 'REVIEWED', 'LOCKED', 'EXPORTED'];
+                  const curIdx = order.indexOf(store.payrollRun.stage);
+                  const done = curIdx >= idx + 1;
+                  const active = curIdx === idx + 1;
+                  return (
+                    <div
+                      key={st.key}
+                      className={`p-3 border-r border-b border-[#e6e7ea] ${
+                        active ? 'bg-[#f2f7fe]' : 'bg-white'
+                      }`}
+                    >
+                      <div className="text-[11px] text-[#7b7f8a] tabular-nums">{st.step}</div>
+                      <div
+                        className={`text-[13.5px] font-medium ${
+                          done ? 'text-[#14161c]' : 'text-[#7b7f8a]'
+                        }`}
+                      >
+                        {st.label}
+                      </div>
+                      <div
+                        className={`text-[11.5px] mt-0.5 ${
+                          done ? 'text-[#2b8bf2]' : 'text-[#7b7f8a]'
+                        }`}
+                      >
+                        {done ? 'Completed' : 'Pending'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Self-Service Personal Access Summary (replaces org-only charts for Employee role) */}
+          {isSelfScope && selfEmp && (
+            <div className="border border-[#e6e7ea] p-5 bg-[#fafbfc] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="w-5 h-5 text-[#2b8bf2] shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-[14.5px] font-medium text-[#14161c]">
+                    Self-Service Scope Active — {selfEmp.name} ({selfEmp.code})
+                  </div>
+                  <p className="text-[13px] text-[#7b7f8a] m-0 mt-0.5">
+                    Company-wide headcount, department breakdowns, and other employees&apos;
+                    payroll records are hidden in Employee Self-Service mode.
+                  </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => store.setActiveModule('payroll')}
-                className="text-[13px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>{store.isEmployeeSelfService ? 'View my payslip' : 'Manage cycle'}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              {canOpenPeople && (
+                <button
+                  type="button"
+                  onClick={() => store.setActiveModule('people')}
+                  className="h-[36px] px-4 bg-white border border-[#e6e7ea] hover:border-[#14161c] text-[13px] font-medium text-[#14161c] cursor-pointer shrink-0 transition-colors"
+                >
+                  Open My Profile
+                </button>
+              )}
             </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-l border-[#e6e7ea]">
-              {[
-                { key: 'CALCULATED', step: '01', label: 'Calculate' },
-                { key: 'REVIEWED', step: '02', label: 'Checker Review' },
-                { key: 'LOCKED', step: '03', label: 'Lock Cycle' },
-                { key: 'EXPORTED', step: '04', label: 'Bank Export' },
-              ].map((st, idx) => {
-                const order = ['DRAFT', 'CALCULATED', 'REVIEWED', 'LOCKED', 'EXPORTED'];
-                const curIdx = order.indexOf(store.payrollRun.stage);
-                const done = curIdx >= idx + 1;
-                const active = curIdx === idx + 1;
-                return (
-                  <div
-                    key={st.key}
-                    className={`p-3 border-r border-b border-[#e6e7ea] ${
-                      active ? 'bg-[#f2f7fe]' : 'bg-white'
-                    }`}
-                  >
-                    <div className="text-[11px] text-[#7b7f8a] tabular-nums">{st.step}</div>
-                    <div
-                      className={`text-[13.5px] font-medium ${
-                        done ? 'text-[#14161c]' : 'text-[#7b7f8a]'
-                      }`}
-                    >
-                      {st.label}
-                    </div>
-                    <div
-                      className={`text-[11.5px] mt-0.5 ${
-                        done ? 'text-[#2b8bf2]' : 'text-[#7b7f8a]'
-                      }`}
-                    >
-                      {done ? 'Completed' : 'Pending'}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          )}
         </div>
 
-        {/* Right: Department Headcount & Entity Statutory Metadata */}
-        <div className="xl:col-span-5 space-y-6">
-          <div className="border border-[#e6e7ea] p-5">
-            <div className="flex items-center justify-between mb-5">
-              <div>
-                <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
-                  Department Headcount
-                </h2>
-                <div className="text-[12.5px] text-[#7b7f8a]">
-                  Scoped to active entity filter
-                </div>
-              </div>
-              <span className="text-[12.5px] font-medium text-[#2b8bf2] tabular-nums">
-                {store.employees.length} Total
-              </span>
-            </div>
-
-            <div className="h-[172px] grid grid-cols-4 gap-4 items-end pt-4 border-b border-[#e6e7ea] pb-3">
-              {deptCounts.map((d) => {
-                const pct = Math.max(12, Math.round((d.count / maxDept) * 100));
-                const isLead = d.count === maxDept && d.count > 0;
-                return (
-                  <div key={d.name} className="h-full flex flex-col justify-end items-center gap-2">
-                    <span className="text-[12px] font-medium text-[#14161c] tabular-nums">
-                      {d.count}
-                    </span>
-                    <div
-                      className={`w-full max-w-[54px] transition-all duration-700 halden-ease flex flex-col items-center pt-2 gap-1 ${
-                        isLead ? 'bg-[#2b8bf2]' : 'bg-[#e7e9ee]'
-                      }`}
-                      style={{ height: `${pct}%` }}
-                    >
-                      {isLead && (
-                        <>
-                          <span className="w-[5px] h-[5px] rounded-full bg-white" />
-                          <span className="w-[10px] h-[1.5px] bg-white" />
-                        </>
-                      )}
-                    </div>
+        {/* Right: Department Headcount & Legal Entities — strictly gated by RBAC scope */}
+        {metrics.canViewDepartmentChart && (
+          <div className="xl:col-span-5 space-y-6">
+            <div className="border border-[#e6e7ea] p-5">
+              <div className="flex items-center justify-between mb-5">
+                <div>
+                  <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
+                    {isTeamScope ? 'Team Department Distribution' : 'Department Headcount'}
+                  </h2>
+                  <div className="text-[12.5px] text-[#7b7f8a]">
+                    {isTeamScope
+                      ? 'Scoped strictly to your reporting team'
+                      : 'Scoped to active tenant & entity filter'}
                   </div>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-4 gap-4 pt-2.5 text-center">
-              {deptCounts.map((d) => (
-                <span key={d.name} className="text-[12px] text-[#7b7f8a] truncate">
-                  {d.short}
+                </div>
+                <span className="text-[12.5px] font-medium text-[#2b8bf2] tabular-nums">
+                  {metrics.scopedEmployeeCount} Total
                 </span>
-              ))}
-            </div>
-          </div>
+              </div>
 
-          {/* Registered Indian Legal Entities */}
-          <div className="border border-[#e6e7ea]">
-            <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
-              <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
-                Registered Legal Entities
-              </h2>
-              <span className="text-[12px] text-[#7b7f8a]">Statutory Metadata</span>
+              <div className="h-[172px] grid grid-cols-4 gap-4 items-end pt-4 border-b border-[#e6e7ea] pb-3">
+                {metrics.departmentCounts.map((d) => {
+                  const pct = Math.max(12, Math.round((d.count / maxDept) * 100));
+                  const isLead = d.count === maxDept && d.count > 0;
+                  return (
+                    <div
+                      key={d.name}
+                      className="h-full flex flex-col justify-end items-center gap-2"
+                    >
+                      <span className="text-[12px] font-medium text-[#14161c] tabular-nums">
+                        {d.count}
+                      </span>
+                      <div
+                        className={`w-full max-w-[54px] transition-all duration-700 halden-ease flex flex-col items-center pt-2 gap-1 ${
+                          isLead ? 'bg-[#2b8bf2]' : 'bg-[#e7e9ee]'
+                        }`}
+                        style={{ height: `${pct}%` }}
+                      >
+                        {isLead && (
+                          <>
+                            <span className="w-[5px] h-[5px] rounded-full bg-white" />
+                            <span className="w-[10px] h-[1.5px] bg-white" />
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-4 gap-4 pt-2.5 text-center">
+                {metrics.departmentCounts.map((d) => (
+                  <span key={d.name} className="text-[12px] text-[#7b7f8a] truncate">
+                    {d.short}
+                  </span>
+                ))}
+              </div>
             </div>
-            <div className="divide-y divide-[#e6e7ea]">
-              {store.tenantEntities.map((ent) => (
-                <div key={ent.id} className="px-5 py-3.5">
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="text-[14px] font-medium text-[#14161c]">{ent.name}</span>
-                    <span className="text-[12px] font-medium text-[#2b8bf2] shrink-0">
-                      {ent.code}
-                    </span>
-                  </div>
-                  <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-                    PT State: {ent.ptState} · PF: {ent.pfCode} · TAN: {ent.tan}
-                  </div>
+
+            {/* Registered Indian Legal Entities — organization scope only */}
+            {metrics.canViewLegalEntities && (
+              <div className="border border-[#e6e7ea]">
+                <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
+                  <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
+                    Registered Legal Entities
+                  </h2>
+                  <span className="text-[12px] text-[#7b7f8a]">Statutory Metadata</span>
                 </div>
-              ))}
-            </div>
+                <div className="divide-y divide-[#e6e7ea]">
+                  {store.tenantEntities.map((ent) => (
+                    <div key={ent.id} className="px-5 py-3.5">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[14px] font-medium text-[#14161c]">{ent.name}</span>
+                        <span className="text-[12px] font-medium text-[#2b8bf2] shrink-0">
+                          {ent.code}
+                        </span>
+                      </div>
+                      <div className="text-[12px] text-[#7b7f8a] tabular-nums">
+                        PT State: {ent.ptState} · PF: {ent.pfCode} · TAN: {ent.tan}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

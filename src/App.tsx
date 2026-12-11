@@ -7,6 +7,8 @@ import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { LandingPage } from './components/LandingPage';
 import { LiveWorkspacePlaceholder } from './components/LiveWorkspacePlaceholder';
+import { LiveDashboardView } from './components/live/LiveDashboardView';
+import { LivePeopleView } from './components/live/LivePeopleView';
 import { LoginView } from './components/LoginView';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import { AttendanceModule } from './components/modules/AttendanceModule';
@@ -171,10 +173,26 @@ function VetanOSAppContent() {
       onExitDemo={handleExitDemo}
     >
       {auth.access.mode === 'live' && auth.userProfile ? (
-        <LiveWorkspacePlaceholder
-          activeModule={store.activeModule}
-          userProfile={auth.userProfile}
-        />
+        <>
+          {store.activeModule === 'dashboard' && (
+            <LiveDashboardView
+              userProfile={auth.userProfile}
+              onNavigate={store.setActiveModule}
+            />
+          )}
+          {store.activeModule === 'people' && (
+            <LivePeopleView
+              userProfile={auth.userProfile}
+              onNavigate={store.setActiveModule}
+            />
+          )}
+          {store.activeModule !== 'dashboard' && store.activeModule !== 'people' && (
+            <LiveWorkspacePlaceholder
+              activeModule={store.activeModule}
+              userProfile={auth.userProfile}
+            />
+          )}
+        </>
       ) : (
         <>
           {store.activeModule === 'dashboard' && <DashboardModule store={store} />}

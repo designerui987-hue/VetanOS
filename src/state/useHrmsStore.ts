@@ -28,6 +28,7 @@ import {
 } from '../utils/istDate';
 import {
   DomainTransitionResult,
+  EmployeeProfileEditInput,
   RegularizationInput,
   advancePayrollStageTransition,
   applyLeaveTransition,
@@ -48,6 +49,7 @@ import {
   setEmployeeLopTransition,
   submitRegularizationTransition,
   toggleEmployeeTaxRegimeTransition,
+  updateEmployeeTransition,
   validateRegularizationInput,
 } from './hrmsDomain';
 import { roleHasPermission } from '../rbac';
@@ -398,6 +400,7 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
   // Role capabilities derived from centralized RBAC permission matrix
   const {
     canManagePeople,
+    canUpdatePeople,
     canApproveLeave,
     canViewAllPayroll,
     canMakePayroll,
@@ -632,6 +635,12 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     [canManagePeople, commitDemoData, pushToast, sessionMode, tenantEntities, tenantId]
   );
 
+  const updateEmployee = useCallback(
+    (employeeId: string, patch: EmployeeProfileEditInput) =>
+      runDemoTransition((latest) => updateEmployeeTransition(latest, persona, employeeId, patch)),
+    [persona, runDemoTransition]
+  );
+
   const toggleEmployeeTaxRegime = useCallback(
     (employeeId: string) =>
       runDemoTransition((latest) => toggleEmployeeTaxRegimeTransition(latest, persona, employeeId)),
@@ -773,6 +782,7 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     payrollImmutable,
     canReopenPayroll,
     canManagePeople,
+    canUpdatePeople,
     canApproveLeave,
     canViewAllPayroll,
     canMakePayroll,
@@ -783,6 +793,7 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     canViewCompensation,
     canApproveForEmployee,
     addEmployee,
+    updateEmployee,
     toggleEmployeeTaxRegime,
     clockToggleSelf,
     submitRegularization,

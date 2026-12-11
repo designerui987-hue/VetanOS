@@ -5,10 +5,13 @@ import {
   getDocs,
   limit,
   query,
+  serverTimestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { LEGAL_ENTITIES, Persona, RoleCode, TenantId } from '../data/vetanosSeed';
 import { OperationType, getFirebaseDb, handleFirestoreError } from '../lib/firebase';
+import { canCallerAssignRole } from '../rbac';
 
 export const SUPPORTED_ROLES: readonly RoleCode[] = [
   'SUPER_ADMIN',
@@ -295,6 +298,91 @@ export async function listTenantUserProfiles(tenantId: string): Promise<UserProf
     return profiles.sort((a, b) => a.displayName.localeCompare(b.displayName));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Updates ONLY the signed-in active user's own `displayName` and `updatedAt` timestamp.
+ * Strictly mirrors `firestore.rules` `/users/{uid}` self-update allowlist
+ * (never touches `role`, `tenantId`, `employeeId`, `status`, `email`, `uid`, or `createdAt`).
+ */
+export async function updateOwnDisplayName(uid: string, displayName: string): Promise<void> {
+  const cleanName = displayName.trim();
+  if (!uid || !VALID_ID_PATTERN.test(uid)) {
+    throw new Error('A valid user identity is required to update display name.');
+  }
+  if (!cleanName || cleanName.length > 120) {
+    throw new Error('Display name must be between 1 and 120 characters.');
+  }
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(getFirebaseDb(), 'users', uid), {
+      displayName: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface TenantUserProfileUpdatePatch {
+  displayName: string;
+  employeeId: string;
+  role: RoleCode;
+}
+
+/**
+ * Updates permitted profile fields (`displayName`, `employeeId`, `role`, `updatedAt`)
+ * for another same-tenant user within the caller's authorized role hierarchy.
+ *
+ * Strictly enforces `firestore.rules` boundaries:
+ * - Cannot target self (self cannot change own role or employeeId).
+ * - Cannot cross tenant boundaries or modify `tenantId`, `email`, `uid`, `createdAt`, or `status`.
+ * - Account access `status` changes must exclusively use `updateEmployeeAccountStatus` Cloud Function.
+ */
+export async function updateTenantUserProfile(
+  caller: UserProfile,
+  target: UserProfile,
+  patch: TenantUserProfileUpdatePatch
+): Promise<void> {
+  if (caller.status !== 'ACTIVE') {
+    throw new Error('Only ACTIVE administrators may update employee profiles.');
+  }
+  if (caller.uid === target.uid) {
+    throw new Error('Use self-service display name editing for your own profile.');
+  }
+  if (caller.tenantId !== target.tenantId) {
+    throw new Error('Cross-tenant profile updates are strictly prohibited.');
+  }
+  if (!canCallerAssignRole(caller.role, target.role) || !canCallerAssignRole(caller.role, patch.role)) {
+    throw new Error(
+      `Role ${caller.role} is not authorized to manage ${target.role} or assign ${patch.role}.`
+    );
+  }
+
+  const cleanName = patch.displayName.trim();
+  const cleanEmployeeId = patch.employeeId.trim();
+
+  if (!cleanName || cleanName.length > 120) {
+    throw new Error('Employee full name must be between 1 and 120 characters.');
+  }
+  if (!cleanEmployeeId || cleanEmployeeId.length > 64 || !VALID_ID_PATTERN.test(cleanEmployeeId)) {
+    throw new Error('Employee ID may only contain letters, numbers, hyphens, and underscores (1–64 chars).');
+  }
+  if (!isSupportedRole(patch.role)) {
+    throw new Error('Selected role is not supported.');
+  }
+
+  const path = `users/${target.uid}`;
+  try {
+    await updateDoc(doc(getFirebaseDb(), 'users', target.uid), {
+      displayName: cleanName,
+      employeeId: cleanEmployeeId,
+      role: patch.role,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

@@ -363,10 +363,22 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
     );
   });
 
-  it('7. Enforces SUPER_ADMIN provisioning guard, denies self-registration, and requires server timestamps', async () => {
+  it('7. Denies direct client-side user profile creation for all roles (HR_ADMIN, TENANT_ADMIN, SUPER_ADMIN, EMPLOYEE, and self-registration)', async () => {
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
     const hrDb = testEnv
       .authenticatedContext('uid-m-hr', {
         email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const tAdminDb = testEnv
+      .authenticatedContext('uid-m-tadmin', {
+        email: 'tadmin@meridiancloud.in',
         email_verified: true,
       })
       .firestore();
@@ -376,9 +388,15 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
         email_verified: true,
       })
       .firestore();
+    const newcomerDb = testEnv
+      .authenticatedContext('uid-self-reg', {
+        email: 'newcomer@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
 
-    // Allowed: HR_ADMIN creates standard EMPLOYEE in same tenant with serverTimestamp()
-    await assertSucceeds(
+    // 1. HR_ADMIN cannot create a user profile directly through the client SDK
+    await assertFails(
       hrDb.collection('users').doc('uid-m-new-emp').set({
         uid: 'uid-m-new-emp',
         email: 'neha@meridiancloud.in',
@@ -392,66 +410,52 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       })
     );
 
-    // Denied: HR_ADMIN cannot create a SUPER_ADMIN profile
+    // 2. TENANT_ADMIN cannot create a user profile directly through the client SDK
     await assertFails(
-      hrDb.collection('users').doc('uid-m-rogue-super').set({
-        uid: 'uid-m-rogue-super',
-        email: 'rogue@meridiancloud.in',
-        displayName: 'Rogue Admin',
+      tAdminDb.collection('users').doc('uid-m-new-hr').set({
+        uid: 'uid-m-new-hr',
+        email: 'newhr@meridiancloud.in',
+        displayName: 'Sanya Kapoor',
         tenantId: 'meridian-cloud',
         employeeId: 'emp-51',
-        role: 'SUPER_ADMIN',
+        role: 'HR_ADMIN',
         status: 'ACTIVE',
         createdAt: firebase.firestore.FieldValue.serverTimestamp(),
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
 
-    // Denied: HR_ADMIN cannot elevate an existing employee to SUPER_ADMIN
+    // 3. SUPER_ADMIN cannot create a user profile directly through the client SDK
     await assertFails(
-      hrDb.collection('users').doc('uid-m-emp').update({
-        role: 'SUPER_ADMIN',
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      })
-    );
-
-    // Allowed: Same-tenant SUPER_ADMIN may provision another same-tenant SUPER_ADMIN
-    await assertSucceeds(
       superDb.collection('users').doc('uid-m-super-2').set({
         uid: 'uid-m-super-2',
         email: 'super2@meridiancloud.in',
         displayName: 'Rohan Kulkarni',
         tenantId: 'meridian-cloud',
         employeeId: 'emp-52',
-        role: 'SUPER_ADMIN',
+        role: 'EMPLOYEE',
         status: 'ACTIVE',
         createdAt: firebase.firestore.FieldValue.serverTimestamp(),
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
 
-    // Denied: Plain ISO string timestamps rejected on create
+    // 4. Employee cannot create a user profile directly through the client SDK
     await assertFails(
-      hrDb.collection('users').doc('uid-m-iso-fail').set({
-        uid: 'uid-m-iso-fail',
-        email: 'iso@meridiancloud.in',
-        displayName: 'ISO String User',
+      empDb.collection('users').doc('uid-m-emp-created').set({
+        uid: 'uid-m-emp-created',
+        email: 'empcreated@meridiancloud.in',
+        displayName: 'Emp Created',
         tenantId: 'meridian-cloud',
         employeeId: 'emp-53',
         role: 'EMPLOYEE',
         status: 'ACTIVE',
-        createdAt: '2026-12-11T09:00:00Z',
-        updatedAt: '2026-12-11T09:00:00Z',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
 
-    // Denied: Public self-registration by an unprovisioned user
-    const newcomerDb = testEnv
-      .authenticatedContext('uid-self-reg', {
-        email: 'newcomer@meridiancloud.in',
-        email_verified: true,
-      })
-      .firestore();
+    // 5. Public self-registration by an unprovisioned user remains denied
     await assertFails(
       newcomerDb.collection('users').doc('uid-self-reg').set({
         uid: 'uid-self-reg',
@@ -517,7 +521,7 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
     }
   });
 
-  it('10. Enforces strict Task 03.2 role hierarchy for HR_ADMIN and TENANT_ADMIN on create and update', async () => {
+  it('10. Enforces strict Task 03.2 role hierarchy for HR_ADMIN and TENANT_ADMIN on profile updates', async () => {
     const hrDb = testEnv
       .authenticatedContext('uid-m-hr', {
         email: 'hr@meridiancloud.in',
@@ -531,48 +535,23 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       })
       .firestore();
 
-    // HR_ADMIN can create MANAGER / PAYROLL_ADMIN / PAYROLL_REVIEWER / EMPLOYEE in same tenant
+    // HR_ADMIN ALLOWED updating an EMPLOYEE to MANAGER within same tenant
     await assertSucceeds(
-      hrDb.collection('users').doc('uid-m-new-mgr').set({
-        uid: 'uid-m-new-mgr',
-        email: 'mgr@meridiancloud.in',
-        displayName: 'Arjun Mehta',
-        tenantId: 'meridian-cloud',
-        employeeId: 'emp-60',
+      hrDb.collection('users').doc('uid-m-emp').update({
         role: 'MANAGER',
-        status: 'ACTIVE',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
 
-    // HR_ADMIN DENIED creating HR_ADMIN or TENANT_ADMIN
-    await assertFails(
-      hrDb.collection('users').doc('uid-m-bad-hr').set({
-        uid: 'uid-m-bad-hr',
-        email: 'badhr@meridiancloud.in',
-        displayName: 'Escalated HR',
-        tenantId: 'meridian-cloud',
-        employeeId: 'emp-61',
-        role: 'HR_ADMIN',
-        status: 'ACTIVE',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      })
-    );
-    await assertFails(
-      hrDb.collection('users').doc('uid-m-bad-tadmin').set({
-        uid: 'uid-m-bad-tadmin',
-        email: 'badtadmin@meridiancloud.in',
-        displayName: 'Escalated Tenant Admin',
-        tenantId: 'meridian-cloud',
-        employeeId: 'emp-62',
-        role: 'TENANT_ADMIN',
-        status: 'ACTIVE',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      })
-    );
+    // HR_ADMIN DENIED elevating an employee to HR_ADMIN, TENANT_ADMIN, or SUPER_ADMIN
+    for (const forbiddenRole of ['HR_ADMIN', 'TENANT_ADMIN', 'SUPER_ADMIN']) {
+      await assertFails(
+        hrDb.collection('users').doc('uid-m-emp2').update({
+          role: forbiddenRole,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        })
+      );
+    }
 
     // HR_ADMIN DENIED modifying another HR_ADMIN, TENANT_ADMIN, or SUPER_ADMIN
     await assertFails(
@@ -588,20 +567,7 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       })
     );
 
-    // TENANT_ADMIN ALLOWED creating HR_ADMIN and editing permitted profile fields of an HR_ADMIN in same tenant
-    await assertSucceeds(
-      tAdminDb.collection('users').doc('uid-m-new-hr').set({
-        uid: 'uid-m-new-hr',
-        email: 'newhr@meridiancloud.in',
-        displayName: 'Sanya Kapoor',
-        tenantId: 'meridian-cloud',
-        employeeId: 'emp-63',
-        role: 'HR_ADMIN',
-        status: 'ACTIVE',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      })
-    );
+    // TENANT_ADMIN ALLOWED editing permitted profile fields of an HR_ADMIN and promoting EMPLOYEE -> HR_ADMIN
     await assertSucceeds(
       tAdminDb.collection('users').doc('uid-m-hr2').update({
         displayName: 'Pooja Verma (Lead)',
@@ -609,18 +575,23 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );
+    await assertSucceeds(
+      tAdminDb.collection('users').doc('uid-m-emp2').update({
+        role: 'HR_ADMIN',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
 
-    // TENANT_ADMIN DENIED creating TENANT_ADMIN or SUPER_ADMIN or modifying SUPER_ADMIN
+    // TENANT_ADMIN DENIED promoting to TENANT_ADMIN or SUPER_ADMIN or modifying SUPER_ADMIN
     await assertFails(
-      tAdminDb.collection('users').doc('uid-m-tadmin-2').set({
-        uid: 'uid-m-tadmin-2',
-        email: 'tadmin2@meridiancloud.in',
-        displayName: 'Peer Tenant Admin',
-        tenantId: 'meridian-cloud',
-        employeeId: 'emp-64',
+      tAdminDb.collection('users').doc('uid-m-emp').update({
         role: 'TENANT_ADMIN',
-        status: 'ACTIVE',
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      })
+    );
+    await assertFails(
+      tAdminDb.collection('users').doc('uid-m-emp').update({
+        role: 'SUPER_ADMIN',
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
       })
     );

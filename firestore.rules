@@ -171,17 +171,11 @@ service cloud.firestore {
         && isTenantHrOrAdmin(resource.data.tenantId);
 
       // Create:
-      // Public self-registration is strictly denied (uid != request.auth.uid).
-      // Only an active, email-verified tenant HR/Admin may create another user profile
-      // within their own tenant and strictly within their authorized role hierarchy.
-      allow create: if isVerifiedUser()
-        && isValidId(uid)
-        && uid != request.auth.uid
-        && isValidUserProfile(request.resource.data, uid)
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time
-        && isTenantHrOrAdmin(request.resource.data.tenantId)
-        && canAssignRole(callerProfile().role, request.resource.data.role);
+      // Denied from all client SDKs (including HR_ADMIN, TENANT_ADMIN, and SUPER_ADMIN).
+      // All employee Firebase Authentication accounts and Firestore /users/{uid} profiles
+      // must be provisioned exclusively through the trusted `provisionEmployeeAccount`
+      // Cloud Function (Firebase Admin SDK).
+      allow create: if false;
 
       // Update:
       // Validation blueprint wraps every update; uid, email, tenantId, status, and createdAt

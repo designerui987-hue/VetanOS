@@ -249,9 +249,9 @@ export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
             const active = store.activeModule === item.id;
             const pendingBadge =
               item.id === 'leave'
-                ? store.visibleLeaveRequests.filter((l) => l.status === 'PENDING').length
+                ? store.dashboardPendingLeaves.length
                 : item.id === 'attendance'
-                  ? store.visibleAttendance.filter((a) => a.regularization?.status === 'PENDING').length
+                  ? store.dashboardPendingRegularizations.length
                   : 0;
 
             return (

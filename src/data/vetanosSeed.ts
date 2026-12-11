@@ -120,6 +120,8 @@ export interface PublicHoliday {
   day: string;
 }
 
+export type NotificationAudience = 'ADMIN_HR' | 'MANAGER' | 'PAYROLL' | 'EMPLOYEE';
+
 export interface NotificationItem {
   id: string;
   tenantId: TenantId;
@@ -128,6 +130,12 @@ export interface NotificationItem {
   timestamp: string;
   read: boolean;
   module: 'dashboard' | 'people' | 'attendance' | 'leave' | 'payroll';
+  /** Individual recipient employee ID for personal self-service notifications */
+  recipientEmployeeId?: string;
+  /** Optional subject employee ID for manager reporting-subtree scoping */
+  subjectEmployeeId?: string;
+  /** Authorized audience groups for tenant-scoped operational notifications */
+  audience?: NotificationAudience[];
 }
 
 export interface PayrollRunState {
@@ -831,6 +839,7 @@ export function createInitialSeedData(referenceDate: Date = new Date()): SeedDat
       timestamp: '14m ago',
       read: false,
       module: 'payroll',
+      audience: ['ADMIN_HR', 'PAYROLL'],
     },
     {
       id: 'ntf-2',
@@ -840,6 +849,8 @@ export function createInitialSeedData(referenceDate: Date = new Date()): SeedDat
       timestamp: '1h ago',
       read: false,
       module: 'leave',
+      subjectEmployeeId: 'emp-6',
+      audience: ['ADMIN_HR', 'MANAGER'],
     },
     {
       id: 'ntf-3',
@@ -849,6 +860,19 @@ export function createInitialSeedData(referenceDate: Date = new Date()): SeedDat
       timestamp: '2h ago',
       read: false,
       module: 'attendance',
+      subjectEmployeeId: 'emp-3',
+      audience: ['ADMIN_HR', 'MANAGER'],
+    },
+    {
+      id: 'ntf-emp6-1',
+      tenantId: 'meridian-cloud',
+      title: 'Your Leave Application Is Pending Review',
+      detail: `3d PL (${formatIsoDateDisplay(leave1From)} – ${formatIsoDateDisplay(leave1To)}) is awaiting manager approval.`,
+      timestamp: '1h ago',
+      read: false,
+      module: 'leave',
+      recipientEmployeeId: 'emp-6',
+      audience: ['EMPLOYEE'],
     },
     {
       id: 'ntf-a1',
@@ -858,6 +882,8 @@ export function createInitialSeedData(referenceDate: Date = new Date()): SeedDat
       timestamp: '40m ago',
       read: false,
       module: 'leave',
+      subjectEmployeeId: 'emp-a2',
+      audience: ['ADMIN_HR', 'MANAGER'],
     },
   ];
 

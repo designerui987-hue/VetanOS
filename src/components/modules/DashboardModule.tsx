@@ -41,10 +41,8 @@ export function DashboardModule({ store }: DashboardModuleProps) {
       ? Math.min(100, Math.round((presentCount / attendanceDenominator) * 100))
       : 0;
 
-  const pendingLeaves = store.visibleLeaveRequests.filter((l) => l.status === 'PENDING');
-  const pendingRegs = store.visibleAttendance.filter(
-    (a) => a.regularization?.status === 'PENDING'
-  );
+  const pendingLeaves = store.dashboardPendingLeaves;
+  const pendingRegs = store.dashboardPendingRegularizations;
   const totalPending = pendingLeaves.length + pendingRegs.length;
 
   // Scope payroll KPI to self for Employee role so company-wide payroll is not exposed
@@ -145,7 +143,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
           },
           {
             id: 'pending',
-            label: store.isEmployeeSelfService ? 'My Pending Requests' : 'Pending Approvals',
+            label: !store.canApproveLeave ? 'My Pending Requests' : 'Pending Approvals',
             value: totalPending,
             sub: `${pendingLeaves.length} leave · ${pendingRegs.length} attendance`,
             subTone: 'warn',
@@ -175,7 +173,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
           <div className="border border-[#e6e7ea]">
             <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
               <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
-                {store.isEmployeeSelfService
+                {!store.canApproveLeave
                   ? 'My Pending Leave & Regularizations'
                   : 'Action Queue — Leave & Attendance'}
               </h2>

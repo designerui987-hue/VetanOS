@@ -481,13 +481,11 @@ export function PeopleModule({ store }: PeopleModuleProps) {
       >
         {selectedEmp && selectedProfileMeta && (() => {
           const canSeeComp = store.canViewCompensation(selectedEmp.id);
-          const payrollLocked =
-            store.payrollRun.stage === 'LOCKED' || store.payrollRun.stage === 'EXPORTED';
-          const canToggleRegime =
-            !payrollLocked &&
-            (store.canMakePayroll ||
-              store.canManagePeople ||
-              selectedEmp.id === store.persona.employeeId);
+          const hasRegimeRolePermission =
+            store.canMakePayroll ||
+            store.canManagePeople ||
+            selectedEmp.id === store.persona.employeeId;
+          const canToggleRegime = store.payrollInputsEditable && hasRegimeRolePermission;
 
           return (
             <>
@@ -544,7 +542,7 @@ export function PeopleModule({ store }: PeopleModuleProps) {
                       <h3 className="text-[14.5px] font-medium text-[#14161c] m-0">
                         Monthly INR Breakdown
                       </h3>
-                      {canToggleRegime && (
+                      {canToggleRegime ? (
                         <button
                           type="button"
                           onClick={() => store.toggleEmployeeTaxRegime(selectedEmp.id)}
@@ -552,7 +550,11 @@ export function PeopleModule({ store }: PeopleModuleProps) {
                         >
                           Switch to {selectedEmp.taxRegime === 'NEW' ? 'Old' : 'New'} Regime
                         </button>
-                      )}
+                      ) : hasRegimeRolePermission && !store.payrollInputsEditable ? (
+                        <span className="text-[12px] text-[#7b7f8a]">
+                          Regime read-only ({store.payrollRun.stage} cycle)
+                        </span>
+                      ) : null}
                     </div>
                     <div className="border border-[#e6e7ea] divide-y divide-[#e6e7ea] text-[13.5px]">
                       <div className="px-3.5 py-2.5 flex justify-between">

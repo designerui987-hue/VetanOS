@@ -1,14 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ApprovalStatus,
   AttendanceRecord,
   Employee,
   LEGAL_ENTITIES,
-  LeaveRequest,
   LeaveTypeCode,
   NotificationItem,
   PERSONAS,
-  PayrollRunState,
   PayrollStage,
   Persona,
   SeedDataset,
@@ -18,7 +15,6 @@ import {
 } from '../data/vetanosSeed';
 import {
   addDaysIsoIst,
-  calculateWorkedHours,
   currentFiscalYearLabelIst,
   currentMonthLabelIst,
   formatIsoDateDisplay,
@@ -28,6 +24,29 @@ import {
   todayDisplayIst,
   todayIsoIst,
 } from '../utils/istDate';
+import {
+  DomainTransitionResult,
+  RegularizationInput,
+  advancePayrollStageTransition,
+  applyLeaveTransition,
+  canApproveEmployee,
+  canReopenPayrollToDraft,
+  clockToggleSelfTransition,
+  decideLeaveTransition,
+  decideRegularizationTransition,
+  deduplicateAttendance,
+  getRoleCapabilities,
+  getRoleScopedPendingQueue,
+  getVisibleNotifications,
+  isPayrollImmutable,
+  isPayrollInputsEditable,
+  markAllNotificationsReadTransition,
+  markNotificationReadTransition,
+  setEmployeeLopTransition,
+  submitRegularizationTransition,
+  toggleEmployeeTaxRegimeTransition,
+  validateRegularizationInput,
+} from './hrmsDomain';
 
 export {
   addDaysIsoIst,
@@ -35,8 +54,11 @@ export {
   currentMonthLabelIst,
   formatIsoDateDisplay,
   formatIsoDateLong,
+  isPayrollImmutable,
+  isPayrollInputsEditable,
   todayDisplayIst,
   todayIsoIst,
+  validateRegularizationInput,
 };
 
 export type AppView = 'landing' | 'login' | 'workspace';
@@ -53,27 +75,6 @@ type PersistedData = SeedDataset;
 const STORAGE_KEY = 'vetanos_halden_hrms_v1';
 const SESSION_KEY = 'vetanos_halden_session_v1';
 const VALID_MODULES: WorkspaceModule[] = ['dashboard', 'people', 'attendance', 'leave', 'payroll'];
-
-function attendanceKey(tenantId: TenantId, employeeId: string, date: string): string {
-  return `${tenantId}::${employeeId}::${date}`;
-}
-
-/**
- * Deduplicates attendance records by (tenantId, employeeId, date) while preserving
- * all distinct historical dates and keeping the first (most recent) entry per key.
- */
-function deduplicateAttendance(records: AttendanceRecord[]): AttendanceRecord[] {
-  const seen = new Set<string>();
-  const result: AttendanceRecord[] = [];
-  for (const rec of records) {
-    if (!rec.date || !rec.employeeId || !rec.tenantId) continue;
-    const key = attendanceKey(rec.tenantId, rec.employeeId, rec.date);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(rec);
-  }
-  return result;
-}
 
 function parseHashRoute(): { view: AppView; activeModule: WorkspaceModule } {
   if (typeof window === 'undefined') {
@@ -149,30 +150,12 @@ function loadPersisted(): PersistedData {
   return createInitialSeedData();
 }
 
-/**
- * Checks whether targetEmployeeId reports directly or indirectly to managerEmployeeId
- * within the same tenant's employee list (cycle-safe).
- */
-function isInReportingSubtree(
-  tenantEmployees: Employee[],
-  managerEmployeeId: string | undefined,
-  targetEmployeeId: string
-): boolean {
-  if (!managerEmployeeId || managerEmployeeId === targetEmployeeId) return false;
-  const byId = new Map(tenantEmployees.map((e) => [e.id, e]));
-  const visited = new Set<string>();
-  let cur = byId.get(targetEmployeeId);
-  while (cur && cur.managerId && !visited.has(cur.id)) {
-    visited.add(cur.id);
-    if (cur.managerId === managerEmployeeId) return true;
-    cur = byId.get(cur.managerId);
-  }
-  return false;
-}
-
 export function useHrmsStore() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
   const [data, setData] = useState<PersistedData>(() => loadPersisted());
+  const dataRef = useRef<PersistedData>(data);
+  dataRef.current = data;
+
   const [view, setViewState] = useState<AppView>(initialRoute.view);
   const [activeModule, setActiveModuleState] = useState<WorkspaceModule>(initialRoute.activeModule);
   const [personaId, setPersonaId] = useState<string>(() => loadSessionPersonaId());
@@ -288,16 +271,34 @@ export function useHrmsStore() {
     [pushToast, syncHash, tenantId]
   );
 
+  const commitData = useCallback((next: PersistedData) => {
+    dataRef.current = next;
+    setData(next);
+  }, []);
+
+  const runTransition = useCallback(
+    (fn: (latest: PersistedData) => DomainTransitionResult): DomainTransitionResult => {
+      const res = fn(dataRef.current);
+      if (res.ok) {
+        dataRef.current = res.state;
+        setData(res.state);
+      }
+      if (res.title) {
+        pushToast(res.title, res.detail);
+      }
+      return res;
+    },
+    [pushToast]
+  );
+
   // Role capabilities (client-side demo RBAC; NOT a replacement for server-side authorization)
-  const canManagePeople = ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role);
-  const canApproveLeave = ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'].includes(
-    persona.role
-  );
-  const canMakePayroll = ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_ADMIN'].includes(persona.role);
-  const canReviewPayroll = ['SUPER_ADMIN', 'TENANT_ADMIN', 'PAYROLL_REVIEWER'].includes(
-    persona.role
-  );
-  const isEmployeeSelfService = persona.role === 'EMPLOYEE';
+  const {
+    canManagePeople,
+    canApproveLeave,
+    canMakePayroll,
+    canReviewPayroll,
+    isEmployeeSelfService,
+  } = useMemo(() => getRoleCapabilities(persona), [persona]);
 
   // Scoped views by active tenant + optional legal entity filter
   const allTenantEmployees = useMemo(
@@ -362,17 +363,22 @@ export function useHrmsStore() {
     return leaveRequests;
   }, [data.leaveRequests, isEmployeeSelfService, leaveRequests, persona.employeeId, tenantId]);
 
+  // Strict privacy-aware notifications scoped by tenant, recipientEmployeeId, and role audience
   const notifications = useMemo(
-    () =>
-      data.notifications.filter((n) => {
-        if (n.tenantId !== tenantId) return false;
-        if (isEmployeeSelfService && n.module === 'payroll') return false;
-        return true;
-      }),
-    [data.notifications, isEmployeeSelfService, tenantId]
+    () => getVisibleNotifications(data.notifications, persona, allTenantEmployees),
+    [allTenantEmployees, data.notifications, persona]
+  );
+
+  // Role-scoped pending queue used consistently by Dashboard Action Queue and Sidebar badges
+  const pendingQueue = useMemo(
+    () => getRoleScopedPendingQueue(data, persona, entityFilter),
+    [data, entityFilter, persona]
   );
 
   const payrollRun = data.payrollByTenant[tenantId];
+  const payrollInputsEditable = isPayrollInputsEditable(payrollRun.stage);
+  const payrollImmutable = isPayrollImmutable(payrollRun.stage);
+  const canReopenPayroll = canReopenPayrollToDraft(payrollRun.stage, canMakePayroll);
 
   const canViewCompensation = useCallback(
     (employeeId: string) => {
@@ -383,18 +389,8 @@ export function useHrmsStore() {
   );
 
   const canApproveForEmployee = useCallback(
-    (employeeId: string) => {
-      const target = allTenantEmployees.find((e) => e.id === employeeId);
-      if (!target) return false;
-      if (['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'].includes(persona.role)) {
-        return true;
-      }
-      if (persona.role === 'MANAGER') {
-        return isInReportingSubtree(allTenantEmployees, persona.employeeId, employeeId);
-      }
-      return false;
-    },
-    [allTenantEmployees, persona.employeeId, persona.role]
+    (employeeId: string) => canApproveEmployee(persona, allTenantEmployees, employeeId),
+    [allTenantEmployees, persona]
   );
 
   const addEmployee = useCallback(
@@ -418,14 +414,16 @@ export function useHrmsStore() {
         tenantEntities.find((e) => e.id === input.entityId) ?? tenantEntities[0];
       if (!entity) return;
 
+      const latest = dataRef.current;
+      const tenantEmps = latest.employees.filter((e) => e.tenantId === tenantId);
       const validManagerId =
-        input.managerId && allTenantEmployees.some((e) => e.id === input.managerId)
+        input.managerId && tenantEmps.some((e) => e.id === input.managerId)
           ? input.managerId
           : null;
 
       const today = todayIsoIst();
       const prefix = entity.code.split('-')[0];
-      const seq = String(data.employees.length + 12).padStart(3, '0');
+      const seq = String(latest.employees.length + 12).padStart(3, '0');
       const newEmp: Employee = {
         id: `emp-${Date.now()}`,
         tenantId,
@@ -448,7 +446,7 @@ export function useHrmsStore() {
         status: 'ACTIVE',
         shift: input.shift,
         leaveBalance: { PL: 12, CL: 6, SL: 6, CO: 0 },
-        avatarIndex: (data.employees.length % 4) as 0 | 1 | 2 | 3,
+        avatarIndex: (latest.employees.length % 4) as 0 | 1 | 2 | 3,
       };
 
       const newAtt: AttendanceRecord = {
@@ -472,239 +470,48 @@ export function useHrmsStore() {
         timestamp: 'Just now',
         read: false,
         module: 'people',
+        audience: ['ADMIN_HR'],
       };
 
-      setData((prev) => ({
-        ...prev,
-        employees: [newEmp, ...prev.employees],
-        attendance: deduplicateAttendance([newAtt, ...prev.attendance]),
-        notifications: [newNotif, ...prev.notifications],
-      }));
+      commitData({
+        ...latest,
+        employees: [newEmp, ...latest.employees],
+        attendance: deduplicateAttendance([newAtt, ...latest.attendance]),
+        notifications: [newNotif, ...latest.notifications],
+      });
       pushToast(`${newEmp.name} added to directory`, `${newEmp.code} · ${entity.code}`);
     },
-    [allTenantEmployees, canManagePeople, data.employees.length, pushToast, tenantEntities, tenantId]
+    [canManagePeople, commitData, pushToast, tenantEntities, tenantId]
   );
 
   const toggleEmployeeTaxRegime = useCallback(
-    (employeeId: string) => {
-      const target = data.employees.find((e) => e.id === employeeId && e.tenantId === tenantId);
-      if (!target) return;
-
-      const isSelf = persona.employeeId === employeeId;
-      if (!canMakePayroll && !canManagePeople && !isSelf) {
-        pushToast('Permission required', 'Only Payroll Admin, HR Admin, or the employee can switch tax regime.');
-        return;
-      }
-
-      if (payrollRun.stage === 'LOCKED' || payrollRun.stage === 'EXPORTED') {
-        pushToast('Payroll cycle locked', 'Reopen draft before changing employee tax regimes.');
-        return;
-      }
-
-      setData((prev) => ({
-        ...prev,
-        employees: prev.employees.map((e) =>
-          e.id === employeeId && e.tenantId === tenantId
-            ? { ...e, taxRegime: e.taxRegime === 'NEW' ? 'OLD' : 'NEW' }
-            : e
-        ),
-      }));
-      pushToast('Tax regime updated', 'Monthly TDS recalculated live.');
-    },
-    [canMakePayroll, canManagePeople, data.employees, payrollRun.stage, persona.employeeId, pushToast, tenantId]
+    (employeeId: string) =>
+      runTransition((latest) => toggleEmployeeTaxRegimeTransition(latest, persona, employeeId)),
+    [persona, runTransition]
   );
 
-  const clockToggleSelf = useCallback(() => {
-    const targetEmpId = persona.employeeId ?? allTenantEmployees[0]?.id;
-    if (!targetEmpId) return;
-    const emp = data.employees.find((e) => e.id === targetEmpId && e.tenantId === tenantId);
-    if (!emp) return;
-
-    const today = todayIsoIst();
-    const current = nowIstTime();
-    const existingToday = data.attendance.find(
-      (a) => a.tenantId === tenantId && a.employeeId === targetEmpId && a.date === today
-    );
-
-    if (!existingToday) {
-      const created: AttendanceRecord = {
-        id: `att-${emp.id}-${today}`,
-        tenantId,
-        entityId: emp.entityId,
-        employeeId: emp.id,
-        date: today,
-        checkIn: current,
-        checkOut: null,
-        workedHours: 0.1,
-        shift: emp.shift,
-        status: 'PRESENT',
-      };
-      setData((prev) => ({
-        ...prev,
-        attendance: deduplicateAttendance([created, ...prev.attendance]),
-      }));
-      pushToast('Clocked in', `${emp.name} checked in at ${current} IST (${formatIsoDateDisplay(today)})`);
-      return;
-    }
-
-    if (!existingToday.checkIn) {
-      setData((prev) => ({
-        ...prev,
-        attendance: prev.attendance.map((a) =>
-          a.id === existingToday.id && a.date === today
-            ? { ...a, checkIn: current, status: 'PRESENT', workedHours: 0.1 }
-            : a
-        ),
-      }));
-      pushToast('Clocked in', `Recorded at ${current} IST (${formatIsoDateDisplay(today)})`);
-    } else if (!existingToday.checkOut) {
-      const computedHours = calculateWorkedHours(existingToday.checkIn, current);
-      setData((prev) => ({
-        ...prev,
-        attendance: prev.attendance.map((a) =>
-          a.id === existingToday.id && a.date === today
-            ? { ...a, checkOut: current, workedHours: computedHours }
-            : a
-        ),
-      }));
-      pushToast(
-        'Clocked out',
-        `Shift logged through ${current} IST (${computedHours.toFixed(1)}h on ${formatIsoDateDisplay(today)})`
-      );
-    } else {
-      setData((prev) => ({
-        ...prev,
-        attendance: prev.attendance.map((a) =>
-          a.id === existingToday.id && a.date === today ? { ...a, checkOut: null } : a
-        ),
-      }));
-      pushToast('Shift resumed', `Active check-in reopened for ${formatIsoDateDisplay(today)}.`);
-    }
-  }, [allTenantEmployees, data.attendance, data.employees, persona.employeeId, pushToast, tenantId]);
+  const clockToggleSelf = useCallback(
+    () =>
+      runTransition((latest) =>
+        clockToggleSelfTransition(latest, persona, todayIsoIst(), nowIstTime())
+      ),
+    [persona, runTransition]
+  );
 
   const submitRegularization = useCallback(
-    (input: {
-      employeeId: string;
-      date?: string;
-      requestedCheckIn: string;
-      requestedCheckOut: string;
-      reason: string;
-    }) => {
-      const targetEmpId =
-        isEmployeeSelfService && persona.employeeId ? persona.employeeId : input.employeeId;
-      const emp = data.employees.find((e) => e.id === targetEmpId && e.tenantId === tenantId);
-      if (!emp) return;
-
-      const targetDate = input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date)
-        ? input.date
-        : todayIsoIst();
-
-      setData((prev) => {
-        const matchIdx = prev.attendance.findIndex(
-          (a) =>
-            a.tenantId === tenantId && a.employeeId === emp.id && a.date === targetDate
-        );
-
-        const nextAttendance =
-          matchIdx >= 0
-            ? prev.attendance.map((a, idx) =>
-                idx === matchIdx
-                  ? {
-                      ...a,
-                      regularization: {
-                        reason: input.reason.trim(),
-                        requestedCheckIn: input.requestedCheckIn,
-                        requestedCheckOut: input.requestedCheckOut,
-                        status: 'PENDING' as ApprovalStatus,
-                      },
-                    }
-                  : a
-              )
-            : deduplicateAttendance([
-                {
-                  id: `att-${emp.id}-${targetDate}`,
-                  tenantId,
-                  entityId: emp.entityId,
-                  employeeId: emp.id,
-                  date: targetDate,
-                  checkIn: null,
-                  checkOut: null,
-                  workedHours: 0,
-                  shift: emp.shift,
-                  status: 'ABSENT' as const,
-                  regularization: {
-                    reason: input.reason.trim(),
-                    requestedCheckIn: input.requestedCheckIn,
-                    requestedCheckOut: input.requestedCheckOut,
-                    status: 'PENDING' as ApprovalStatus,
-                  },
-                },
-                ...prev.attendance,
-              ]);
-
-        return {
-          ...prev,
-          attendance: nextAttendance,
-          notifications: [
-            {
-              id: `ntf-${Date.now()}`,
-              tenantId,
-              title: 'Attendance Regularization Requested',
-              detail: `${emp.name} requested ${input.requestedCheckIn}–${input.requestedCheckOut} for ${formatIsoDateDisplay(targetDate)}.`,
-              timestamp: 'Just now',
-              read: false,
-              module: 'attendance',
-            },
-            ...prev.notifications,
-          ],
-        };
-      });
-      pushToast(
-        'Regularization submitted',
-        `${formatIsoDateDisplay(targetDate)} · Queued for manager approval.`
-      );
-    },
-    [data.employees, isEmployeeSelfService, persona.employeeId, pushToast, tenantId]
+    (input: RegularizationInput) =>
+      runTransition((latest) =>
+        submitRegularizationTransition(latest, persona, input, todayIsoIst())
+      ),
+    [persona, runTransition]
   );
 
   const decideRegularization = useCallback(
-    (attendanceId: string, decision: 'APPROVED' | 'REJECTED') => {
-      const target = data.attendance.find((a) => a.id === attendanceId && a.tenantId === tenantId);
-      if (!target || !target.regularization || target.regularization.status !== 'PENDING') return;
-
-      if (!canApproveForEmployee(target.employeeId)) {
-        pushToast(
-          'Approval restricted',
-          'You can only decide regularization requests within your approval scope.'
-        );
-        return;
-      }
-
-      const approvedHours = calculateWorkedHours(
-        target.regularization.requestedCheckIn,
-        target.regularization.requestedCheckOut
-      );
-
-      setData((prev) => ({
-        ...prev,
-        attendance: prev.attendance.map((a) => {
-          if (a.id !== attendanceId || a.tenantId !== tenantId || !a.regularization) return a;
-          return {
-            ...a,
-            checkIn: decision === 'APPROVED' ? a.regularization.requestedCheckIn : a.checkIn,
-            checkOut: decision === 'APPROVED' ? a.regularization.requestedCheckOut : a.checkOut,
-            status: decision === 'APPROVED' ? 'PRESENT' : a.status,
-            workedHours: decision === 'APPROVED' ? Math.max(0.5, approvedHours) : a.workedHours,
-            regularization: { ...a.regularization, status: decision },
-          };
-        }),
-      }));
-      pushToast(
-        decision === 'APPROVED' ? 'Regularization approved' : 'Regularization rejected',
-        `Attendance log for ${formatIsoDateDisplay(target.date)} updated.`
-      );
-    },
-    [canApproveForEmployee, data.attendance, pushToast, tenantId]
+    (attendanceId: string, decision: 'APPROVED' | 'REJECTED') =>
+      runTransition((latest) =>
+        decideRegularizationTransition(latest, persona, attendanceId, decision)
+      ),
+    [persona, runTransition]
   );
 
   const applyLeave = useCallback(
@@ -715,219 +522,57 @@ export function useHrmsStore() {
       toDate: string;
       days: number;
       reason: string;
-    }) => {
-      const targetEmpId =
-        isEmployeeSelfService && persona.employeeId ? persona.employeeId : input.employeeId;
-      const emp = data.employees.find((e) => e.id === targetEmpId && e.tenantId === tenantId);
-      if (!emp) return;
-
-      if (input.days <= 0 || input.days > emp.leaveBalance[input.type]) {
-        pushToast('Leave balance error', 'Requested days exceed available leave balance.');
-        return;
-      }
-
-      const req: LeaveRequest = {
-        id: `lv-${Date.now()}`,
-        tenantId,
-        entityId: emp.entityId,
-        employeeId: emp.id,
-        type: input.type,
-        fromDate: input.fromDate,
-        toDate: input.toDate,
-        days: input.days,
-        reason: input.reason.trim(),
-        status: 'PENDING',
-        appliedOn: todayIsoIst(),
-      };
-      setData((prev) => ({
-        ...prev,
-        leaveRequests: [req, ...prev.leaveRequests],
-        notifications: [
-          {
-            id: `ntf-${Date.now()}`,
-            tenantId,
-            title: `Leave Application: ${emp.name}`,
-            detail: `${input.days}d ${input.type} (${formatIsoDateDisplay(input.fromDate)} – ${formatIsoDateDisplay(input.toDate)})`,
-            timestamp: 'Just now',
-            read: false,
-            module: 'leave',
-          },
-          ...prev.notifications,
-        ],
-      }));
-      pushToast('Leave request submitted', `${input.days} day(s) ${input.type} awaiting approval.`);
-    },
-    [data.employees, isEmployeeSelfService, persona.employeeId, pushToast, tenantId]
+    }) =>
+      runTransition((latest) => applyLeaveTransition(latest, persona, input, todayIsoIst())),
+    [persona, runTransition]
   );
 
   const decideLeave = useCallback(
-    (leaveId: string, decision: 'APPROVED' | 'REJECTED') => {
-      const target = data.leaveRequests.find((l) => l.id === leaveId && l.tenantId === tenantId);
-      if (!target || target.status !== 'PENDING') return;
-
-      if (!canApproveForEmployee(target.employeeId)) {
-        pushToast(
-          'Approval restricted',
-          'You can only decide leave requests within your approval scope.'
-        );
-        return;
-      }
-
-      setData((prev) => ({
-        ...prev,
-        leaveRequests: prev.leaveRequests.map((l) =>
-          l.id === leaveId && l.tenantId === tenantId
-            ? { ...l, status: decision, decidedBy: persona.name }
-            : l
-        ),
-        employees:
-          decision === 'APPROVED'
-            ? prev.employees.map((e) =>
-                e.id === target.employeeId && e.tenantId === tenantId
-                  ? {
-                      ...e,
-                      leaveBalance: {
-                        ...e.leaveBalance,
-                        [target.type]: Math.max(0, e.leaveBalance[target.type] - target.days),
-                      },
-                    }
-                  : e
-              )
-            : prev.employees,
-      }));
-      pushToast(
-        decision === 'APPROVED' ? 'Leave approved' : 'Leave rejected',
-        decision === 'APPROVED'
-          ? `Deducted ${target.days}d ${target.type} from employee balance.`
-          : 'Employee notified of decision.'
-      );
-    },
-    [canApproveForEmployee, data.leaveRequests, persona.name, pushToast, tenantId]
+    (leaveId: string, decision: 'APPROVED' | 'REJECTED') =>
+      runTransition((latest) => decideLeaveTransition(latest, persona, leaveId, decision)),
+    [persona, runTransition]
   );
 
   const advancePayrollStage = useCallback(
-    (nextStage: PayrollStage) => {
-      const curStage = payrollRun.stage;
-      const allowed =
-        (nextStage === 'DRAFT' && canMakePayroll) ||
-        (nextStage === 'CALCULATED' && curStage === 'DRAFT' && canMakePayroll) ||
-        (nextStage === 'REVIEWED' && curStage === 'CALCULATED' && canReviewPayroll) ||
-        (nextStage === 'LOCKED' && curStage === 'REVIEWED' && canMakePayroll) ||
-        (nextStage === 'EXPORTED' &&
-          (curStage === 'LOCKED' || curStage === 'EXPORTED') &&
-          (canMakePayroll || canReviewPayroll));
-
-      if (!allowed) {
-        pushToast(
-          'Role permission required',
-          `Current role (${persona.roleLabel}) cannot advance payroll to ${nextStage}.`
-        );
-        return;
-      }
-
-      const stamp = nowIstStamp();
-      setData((prev) => {
-        const cur = prev.payrollByTenant[tenantId];
-        const updated: PayrollRunState = {
-          ...cur,
-          stage: nextStage,
-          lastUpdated: stamp,
-          calculatedBy: nextStage === 'CALCULATED' ? persona.name : cur.calculatedBy,
-          reviewedBy: nextStage === 'REVIEWED' ? persona.name : cur.reviewedBy,
-          lockedBy: nextStage === 'LOCKED' ? persona.name : cur.lockedBy,
-          exportedAt: nextStage === 'EXPORTED' ? stamp : cur.exportedAt,
-        };
-        return {
-          ...prev,
-          payrollByTenant: { ...prev.payrollByTenant, [tenantId]: updated },
-          notifications: [
-            {
-              id: `ntf-${Date.now()}`,
-              tenantId,
-              title: `Payroll Stage: ${nextStage}`,
-              detail: `${cur.monthLabel} cycle updated by ${persona.name}.`,
-              timestamp: 'Just now',
-              read: false,
-              module: 'payroll',
-            },
-            ...prev.notifications,
-          ],
-        };
-      });
-      const labels: Record<PayrollStage, string> = {
-        DRAFT: 'Payroll reset to Draft',
-        CALCULATED: 'Payroll calculated for all active employees',
-        REVIEWED: 'Checker review approved',
-        LOCKED: 'Payroll cycle locked for disbursement',
-        EXPORTED: 'Bank advice CSV exported',
-      };
-      pushToast(labels[nextStage], `${payrollRun.monthLabel} · ${persona.name}`);
-    },
-    [
-      canMakePayroll,
-      canReviewPayroll,
-      payrollRun.monthLabel,
-      payrollRun.stage,
-      persona.name,
-      persona.roleLabel,
-      pushToast,
-      tenantId,
-    ]
+    (nextStage: PayrollStage) =>
+      runTransition((latest) =>
+        advancePayrollStageTransition(latest, persona, nextStage, nowIstStamp())
+      ),
+    [persona, runTransition]
   );
 
   const setEmployeeLop = useCallback(
     (employeeId: string, lopDays: number) => {
-      if (!canMakePayroll) return;
-      if (payrollRun.stage === 'LOCKED' || payrollRun.stage === 'EXPORTED') return;
-      if (!allTenantEmployees.some((e) => e.id === employeeId)) return;
-
-      const clamped = Math.max(0, Math.min(15, lopDays));
-      setData((prev) => {
-        const cur = prev.payrollByTenant[tenantId];
-        return {
-          ...prev,
-          payrollByTenant: {
-            ...prev.payrollByTenant,
-            [tenantId]: {
-              ...cur,
-              lopDaysByEmployee: { ...cur.lopDaysByEmployee, [employeeId]: clamped },
-            },
-          },
-        };
-      });
+      const res = setEmployeeLopTransition(dataRef.current, persona, employeeId, lopDays);
+      if (res.ok) {
+        commitData(res.state);
+      } else if (res.title) {
+        pushToast(res.title, res.detail);
+      }
+      return res;
     },
-    [allTenantEmployees, canMakePayroll, payrollRun.stage, tenantId]
+    [commitData, persona, pushToast]
   );
 
   const markNotificationRead = useCallback(
     (id: string) => {
-      setData((prev) => ({
-        ...prev,
-        notifications: prev.notifications.map((n) =>
-          n.id === id && n.tenantId === tenantId ? { ...n, read: true } : n
-        ),
-      }));
+      commitData(markNotificationReadTransition(dataRef.current, persona, id));
     },
-    [tenantId]
+    [commitData, persona]
   );
 
   const markAllNotificationsRead = useCallback(() => {
-    setData((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) =>
-        n.tenantId === tenantId ? { ...n, read: true } : n
-      ),
-    }));
-  }, [tenantId]);
+    commitData(markAllNotificationsReadTransition(dataRef.current, persona));
+  }, [commitData, persona]);
 
   const resetDemoData = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
-    setData(createInitialSeedData());
+    commitData(createInitialSeedData());
     pushToast(
       'Demo data restored',
       `Seeded Meridian Cloud & Apex FinTech records refreshed for ${currentMonthLabelIst()}.`
     );
-  }, [pushToast]);
+  }, [commitData, pushToast]);
 
   return {
     view,
@@ -951,7 +596,12 @@ export function useHrmsStore() {
     leaveRequests,
     visibleLeaveRequests,
     notifications,
+    dashboardPendingLeaves: pendingQueue.pendingLeaves,
+    dashboardPendingRegularizations: pendingQueue.pendingRegularizations,
     payrollRun,
+    payrollInputsEditable,
+    payrollImmutable,
+    canReopenPayroll,
     canManagePeople,
     canApproveLeave,
     canMakePayroll,

@@ -71,16 +71,18 @@ export function PayrollModule({ store }: PayrollModuleProps) {
   );
 
   const curStageIdx = STAGE_ORDER.indexOf(store.payrollRun.stage);
-  const isLocked = curStageIdx >= STAGE_ORDER.indexOf('LOCKED');
-  const canEditPayrollInputs = store.canMakePayroll && !isLocked;
+  const isInputsReadOnly = !store.payrollInputsEditable;
+  const isImmutable = store.payrollImmutable;
+  const canEditPayrollInputs = store.canMakePayroll && store.payrollInputsEditable;
   const canExportBankCsv = store.canMakePayroll || store.canReviewPayroll;
 
-  // Identify matching persona in active tenant if current role lacks permission for next step
+  // Identify matching persona in active tenant or explain read-only/immutable payroll stages
   const roleGuidance = useMemo(() => {
     if (store.isEmployeeSelfService) {
       return {
-        message:
-          'Self-Service View: Showing your individual monthly payslip estimate. Company-wide payroll administration is restricted to Payroll Admin and Payroll Reviewer roles.',
+        message: isInputsReadOnly
+          ? `Self-Service View: Showing your individual monthly payslip estimate. Tax regime switches are read-only while payroll is in ${store.payrollRun.stage} stage.`
+          : 'Self-Service View: Showing your individual monthly payslip estimate. Company-wide payroll administration is restricted to Payroll Admin and Payroll Reviewer roles.',
         switchTarget: undefined,
       };
     }
@@ -103,27 +105,42 @@ export function PayrollModule({ store }: PayrollModuleProps) {
         switchTarget: target,
       };
     }
-    if (stage === 'REVIEWED' && !store.canMakePayroll) {
-      const target =
-        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
-        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'TENANT_ADMIN');
+    if (stage === 'REVIEWED') {
+      if (!store.canMakePayroll) {
+        const target =
+          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
+          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'TENANT_ADMIN');
+        return {
+          message:
+            'Checker review approved — LOP days and tax regimes are read-only. Stage 03 (Lock Payroll Cycle) or reopening to Draft requires Payroll Admin permissions.',
+          switchTarget: target,
+        };
+      }
       return {
-        message: `Stage 03 (Lock Payroll Cycle) requires Payroll Admin or Admin permissions before bank disbursement.`,
-        switchTarget: target,
+        message:
+          'Checker review approved — LOP days and employee tax regimes are read-only to protect reviewed figures. Use "Reopen Draft" if inputs must be revised before locking.',
+        switchTarget: undefined,
       };
     }
-    if ((stage === 'LOCKED' || stage === 'EXPORTED') && !canExportBankCsv) {
-      const target =
-        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
-        PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_REVIEWER');
+    if (stage === 'LOCKED' || stage === 'EXPORTED') {
+      if (!canExportBankCsv) {
+        const target =
+          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_ADMIN') ??
+          PERSONAS.find((p) => p.tenantId === store.tenantId && p.role === 'PAYROLL_REVIEWER');
+        return {
+          message: `Payroll cycle is ${stage.toLowerCase()} and immutable. Stage 04 (Bank Advice CSV Export) is restricted to Payroll Admin, Payroll Reviewer, or Super Admin roles.`,
+          switchTarget: target,
+        };
+      }
       return {
-        message: `Stage 04 (Bank Advice CSV Export) is restricted to Payroll Admin, Payroll Reviewer, or Super Admin roles.`,
-        switchTarget: target,
+        message: `Payroll cycle is ${stage.toLowerCase()} and immutable — LOP days, tax regimes, and cycle status can no longer be edited or reopened.`,
+        switchTarget: undefined,
       };
     }
     return null;
   }, [
     canExportBankCsv,
+    isInputsReadOnly,
     store.canMakePayroll,
     store.canReviewPayroll,
     store.isEmployeeSelfService,
@@ -191,7 +208,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
           actions={
             !store.isEmployeeSelfService ? (
               <>
-                {curStageIdx > 0 && store.canMakePayroll && (
+                {store.canReopenPayroll && (
                   <button
                     type="button"
                     onClick={() => store.advancePayrollStage('DRAFT')}
@@ -395,7 +412,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
         <div className="md:hidden border border-[#e6e7ea] divide-y divide-[#e6e7ea]">
           {rows.map(({ emp, entity, breakdown }) => {
             const canToggleRegime =
-              !isLocked && (store.canMakePayroll || emp.id === store.persona.employeeId);
+              !isInputsReadOnly && (store.canMakePayroll || emp.id === store.persona.employeeId);
             return (
               <div key={emp.id} className="p-4 space-y-3">
                 <div className="flex items-start justify-between gap-3">
@@ -481,7 +498,18 @@ export function PayrollModule({ store }: PayrollModuleProps) {
             <tbody className="divide-y divide-[#e6e7ea] text-[13.5px]">
               {rows.map(({ emp, entity, breakdown }) => {
                 const canToggleRegime =
-                  !isLocked && (store.canMakePayroll || emp.id === store.persona.employeeId);
+                  !isInputsReadOnly &&
+                  (store.canMakePayroll || emp.id === store.persona.employeeId);
+                const regimeDisabledReason = isImmutable
+                  ? `Payroll cycle is ${store.payrollRun.stage.toLowerCase()} and immutable`
+                  : isInputsReadOnly
+                    ? 'Payroll is reviewed — reopen Draft to edit tax regimes'
+                    : 'Tax regime edits require Payroll Admin permission';
+                const lopDisabledReason = isImmutable
+                  ? `Payroll cycle is ${store.payrollRun.stage.toLowerCase()} and immutable`
+                  : isInputsReadOnly
+                    ? 'Payroll is reviewed — reopen Draft to edit LOP days'
+                    : 'LOP edits require Payroll Admin permission';
                 return (
                   <tr key={emp.id} className="hover:bg-[#fafbfc]">
                     <td className="py-3 px-4">
@@ -499,7 +527,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
                         title={
                           canToggleRegime
                             ? 'Click to toggle New vs Old Tax Regime'
-                            : 'Tax regime edits require Payroll Admin permission while cycle is unlocked'
+                            : regimeDisabledReason
                         }
                       >
                         {emp.taxRegime === 'NEW' ? 'New Regime' : 'Old Regime'}
@@ -510,6 +538,7 @@ export function PayrollModule({ store }: PayrollModuleProps) {
                         type="number"
                         aria-label={`LOP days for ${emp.name}`}
                         disabled={!canEditPayrollInputs}
+                        title={canEditPayrollInputs ? 'Adjust LOP days (0–15)' : lopDisabledReason}
                         min={0}
                         max={15}
                         value={breakdown.lopDays}

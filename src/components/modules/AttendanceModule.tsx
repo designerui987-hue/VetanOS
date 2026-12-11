@@ -5,6 +5,7 @@ import {
   HrmsStore,
   formatIsoDateDisplay,
   formatIsoDateLong,
+  validateRegularizationInput,
 } from '../../state/useHrmsStore';
 import {
   EmptyState,
@@ -90,31 +91,38 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
 
   const handleRegSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!regDate || !/^\d{4}-\d{2}-\d{2}$/.test(regDate)) {
-      setRegErr('Please choose a valid attendance date.');
-      return;
-    }
-    if (!reqIn || !reqOut) {
-      setRegErr('Please enter both check-in and check-out times.');
-      return;
-    }
-    if (!reqReason.trim()) {
-      setRegErr('Please provide a brief reason for the check-in correction.');
-      return;
-    }
     const targetEmpId = store.isEmployeeSelfService
-      ? (store.persona.employeeId ?? store.employees[0]?.id)
-      : regEmpId || store.employees[0]?.id;
+      ? (store.persona.employeeId ?? '')
+      : regEmpId;
 
-    if (!targetEmpId) return;
-    setRegErr('');
-    store.submitRegularization({
+    const payload = {
       employeeId: targetEmpId,
       date: regDate,
       requestedCheckIn: reqIn,
       requestedCheckOut: reqOut,
       reason: reqReason,
+    };
+
+    const validation = validateRegularizationInput({
+      employees: store.allTenantEmployees,
+      attendance: store.visibleAttendance,
+      persona: store.persona,
+      input: payload,
+      todayIso: store.todayIso,
     });
+
+    if (!validation.valid) {
+      setRegErr(validation.error ?? 'Please check the regularization details.');
+      return;
+    }
+
+    const res = store.submitRegularization(payload);
+    if (!res.ok) {
+      setRegErr(res.detail ?? res.title);
+      return;
+    }
+
+    setRegErr('');
     setRegOpen(false);
     setReqReason('');
   };

@@ -120,15 +120,41 @@ export function nowIstStamp(date: Date = new Date()): string {
   return `${formatIsoDateDisplay(todayIsoIst(date))}, ${nowIstTime(date)} IST`;
 }
 
-/** Computes worked hours between two HH:MM timestamps (returns 1-decimal number) */
+/** Validates a strict YYYY-MM-DD real calendar date (rejects e.g. 2026-02-30 or 2026-13-01) */
+export function isValidIsoDate(isoDate: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return (
+    utc.getUTCFullYear() === year &&
+    utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day
+  );
+}
+
+/** Validates strict 24-hour HH:mm format (00:00 to 23:59) */
+export function isValidTimeHHmm(time: string): boolean {
+  return /^([01]\d|2[0-3]):([0-5]\d)$/.test(time);
+}
+
+/** Parses strict 24-hour HH:mm time into minutes since midnight, or null if invalid */
+export function parseTimeToMinutes(time: string | null | undefined): number | null {
+  if (!time) return null;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+/** Computes worked hours between two valid 24-hour HH:mm timestamps (1-decimal number, 0 if invalid or non-positive) */
 export function calculateWorkedHours(checkIn: string | null, checkOut: string | null): number {
-  if (!checkIn || !checkOut) return 0;
-  const inMatch = /^(\d{2}):(\d{2})$/.exec(checkIn);
-  const outMatch = /^(\d{2}):(\d{2})$/.exec(checkOut);
-  if (!inMatch || !outMatch) return 0;
-  const inMins = Number(inMatch[1]) * 60 + Number(inMatch[2]);
-  const outMins = Number(outMatch[1]) * 60 + Number(outMatch[2]);
+  const inMins = parseTimeToMinutes(checkIn);
+  const outMins = parseTimeToMinutes(checkOut);
+  if (inMins === null || outMins === null) return 0;
   const diff = outMins - inMins;
-  if (diff <= 0) return 0.1;
+  if (diff <= 0) return 0;
   return Math.round((diff / 60) * 10) / 10;
 }

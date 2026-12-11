@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Clock, FileEdit, X } from 'lucide-react';
+import { Calendar, Check, Clock, FileEdit, Info, X } from 'lucide-react';
 import { AttendanceRecord } from '../../data/vetanosSeed';
+import { useRbac } from '../../hooks/useRbac';
+import {
+  resolveDemoAttendanceScope,
+  scopeDemoAttendanceForPrincipal,
+} from '../../services/attendanceService';
 import {
   HrmsStore,
   formatIsoDateDisplay,
@@ -28,6 +33,12 @@ function attendanceStatusMeta(status: AttendanceRecord['status']) {
 }
 
 export function AttendanceModule({ store }: AttendanceModuleProps) {
+  const rbac = useRbac(store.persona);
+  const demoScope = useMemo(() => resolveDemoAttendanceScope(rbac.principal), [rbac.principal]);
+  const canCheckInOut = rbac.can('attendance.check_in') && rbac.can('attendance.check_out');
+  const canRequestReg = rbac.can('attendance.request_regularization');
+  const canReviewReg = rbac.can('attendance.review_regularization');
+
   const [selectedDate, setSelectedDate] = useState<string>(store.todayIso);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PRESENT' | 'WFH' | 'LATE' | 'ABSENT'>(
     'ALL'
@@ -52,22 +63,33 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
   const selfAtt = store.selfTodayAttendance;
   const isClockedIn = Boolean(selfAtt?.checkIn && !selfAtt?.checkOut);
 
+  // Enforce centralized TASK 04.1 RBAC scoping (organization / team / self) on Demo Preview logs
+  const scopedAttendance = useMemo(
+    () =>
+      scopeDemoAttendanceForPrincipal(
+        rbac.principal,
+        store.visibleAttendance,
+        store.allTenantEmployees
+      ),
+    [rbac.principal, store.visibleAttendance, store.allTenantEmployees]
+  );
+
   // Distinct available dates sorted descending (always includes today)
   const availableDates = useMemo(() => {
     const set = new Set<string>([store.todayIso]);
-    for (const rec of store.visibleAttendance) {
+    for (const rec of scopedAttendance) {
       if (rec.date) set.add(rec.date);
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [store.todayIso, store.visibleAttendance]);
+  }, [store.todayIso, scopedAttendance]);
 
   // Date-scoped attendance logs
   const dateScopedLogs = useMemo(
     () =>
       selectedDate === 'ALL'
-        ? [...store.visibleAttendance].sort((a, b) => b.date.localeCompare(a.date))
-        : store.visibleAttendance.filter((a) => a.date === selectedDate),
-    [selectedDate, store.visibleAttendance]
+        ? [...scopedAttendance].sort((a, b) => b.date.localeCompare(a.date))
+        : scopedAttendance.filter((a) => a.date === selectedDate),
+    [selectedDate, scopedAttendance]
   );
 
   // Date-aware KPI counts computed from the active date scope
@@ -89,11 +111,17 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
       ? `All Recorded Dates (${availableDates.length} days · IST)`
       : `${formatIsoDateLong(selectedDate)} (IST)${selectedDate === store.todayIso ? ' · Today' : ' · Historical'}`;
 
+  const canDecideRegularization = (employeeId: string) =>
+    canReviewReg &&
+    employeeId !== store.persona.employeeId &&
+    store.canApproveForEmployee(employeeId);
+
   const handleRegSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const targetEmpId = store.isEmployeeSelfService
-      ? (store.persona.employeeId ?? '')
-      : regEmpId;
+    const targetEmpId =
+      demoScope === 'self' || store.isEmployeeSelfService
+        ? (store.persona.employeeId ?? '')
+        : regEmpId;
 
     const payload = {
       employeeId: targetEmpId,
@@ -105,7 +133,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
 
     const validation = validateRegularizationInput({
       employees: store.allTenantEmployees,
-      attendance: store.visibleAttendance,
+      attendance: scopedAttendance,
       persona: store.persona,
       input: payload,
       todayIso: store.todayIso,
@@ -130,44 +158,60 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={`Time & Shifts · ${headerDateLabel}`}
+        eyebrow={`Demo Preview · Time & Shifts · ${headerDateLabel}`}
         title={
-          store.isEmployeeSelfService
+          demoScope === 'self'
             ? 'My Attendance & Regularization'
-            : 'Attendance & Regularization'
+            : demoScope === 'team'
+              ? 'Team Attendance & Regularization'
+              : 'Attendance & Regularization'
         }
         actions={
           <>
-            <button
-              type="button"
-              onClick={() => {
-                setRegEmpId(store.persona.employeeId ?? store.employees[0]?.id ?? '');
-                setRegDate(selectedDate === 'ALL' ? store.todayIso : selectedDate);
-                setRegErr('');
-                setRegOpen(true);
-              }}
-              className="h-[42px] px-4 border border-[#e6e7ea] hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <FileEdit className="w-4 h-4 text-[#2b8bf2]" />
-              <span>Request Regularization</span>
-            </button>
-            <button
-              type="button"
-              onClick={store.clockToggleSelf}
-              className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <Clock className="w-4 h-4" />
-              <span>
-                {isClockedIn
-                  ? `Clock Out · Checked in ${selfAtt?.checkIn}`
-                  : selfAtt?.checkOut
-                    ? `Resume Shift (Out ${selfAtt.checkOut})`
-                    : 'Clock In Now'}
-              </span>
-            </button>
+            {canRequestReg && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRegEmpId(store.persona.employeeId ?? store.employees[0]?.id ?? '');
+                  setRegDate(selectedDate === 'ALL' ? store.todayIso : selectedDate);
+                  setRegErr('');
+                  setRegOpen(true);
+                }}
+                className="h-[42px] px-4 border border-[#e6e7ea] hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <FileEdit className="w-4 h-4 text-[#2b8bf2]" />
+                <span>Request Regularization</span>
+              </button>
+            )}
+            {canCheckInOut && (
+              <button
+                type="button"
+                onClick={store.clockToggleSelf}
+                className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Clock className="w-4 h-4" />
+                <span>
+                  {isClockedIn
+                    ? `Clock Out · Checked in ${selfAtt?.checkIn}`
+                    : selfAtt?.checkOut
+                      ? `Resume Shift (Out ${selfAtt.checkOut})`
+                      : 'Clock In Now'}
+                </span>
+              </button>
+            )}
           </>
         }
       />
+
+      {/* Explicit Demo Preview Simulation Notice */}
+      <div className="border border-[#e6e7ea] bg-[#fafbfc] px-4 py-2.5 flex items-center gap-2.5 text-[12.5px] text-[#4b5563]">
+        <Info className="w-4 h-4 text-[#2b8bf2] shrink-0" />
+        <span>
+          <strong>Offline Demo Preview ({demoScope.toUpperCase()} scope):</strong> Actions simulate
+          check-in/out and regularization locally for tenant <code>{store.tenantId}</code> and never
+          write to Live Firebase.
+        </span>
+      </div>
 
       {/* Date-Aware Summary Strip */}
       <KpiStrip
@@ -252,7 +296,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
             {filtered.map((att) => {
               const emp = store.allTenantEmployees.find((e) => e.id === att.employeeId);
               const st = attendanceStatusMeta(att.status);
-              const canDecide = store.canApproveForEmployee(att.employeeId);
+              const canDecide = canDecideRegularization(att.employeeId);
               return (
                 <div key={att.id} className="p-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
@@ -349,7 +393,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                 {filtered.map((att) => {
                   const emp = store.allTenantEmployees.find((e) => e.id === att.employeeId);
                   const st = attendanceStatusMeta(att.status);
-                  const canDecide = store.canApproveForEmployee(att.employeeId);
+                  const canDecide = canDecideRegularization(att.employeeId);
                   return (
                     <tr key={att.id} className="hover:bg-[#fafbfc]">
                       <td className="py-3 px-4">

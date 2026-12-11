@@ -7,6 +7,7 @@ import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { LandingPage } from './components/LandingPage';
 import { LiveWorkspacePlaceholder } from './components/LiveWorkspacePlaceholder';
+import { LiveAttendanceView } from './components/live/LiveAttendanceView';
 import { LiveDashboardView } from './components/live/LiveDashboardView';
 import { LivePeopleView } from './components/live/LivePeopleView';
 import { LoginView } from './components/LoginView';
@@ -186,12 +187,17 @@ function VetanOSAppContent() {
               onNavigate={store.setActiveModule}
             />
           )}
-          {store.activeModule !== 'dashboard' && store.activeModule !== 'people' && (
-            <LiveWorkspacePlaceholder
-              activeModule={store.activeModule}
-              userProfile={auth.userProfile}
-            />
+          {store.activeModule === 'attendance' && (
+            <LiveAttendanceView userProfile={auth.userProfile} />
           )}
+          {store.activeModule !== 'dashboard' &&
+            store.activeModule !== 'people' &&
+            store.activeModule !== 'attendance' && (
+              <LiveWorkspacePlaceholder
+                activeModule={store.activeModule}
+                userProfile={auth.userProfile}
+              />
+            )}
         </>
       ) : (
         <>

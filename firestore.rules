@@ -221,9 +221,12 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // FUTURE BUSINESS COLLECTIONS — EXPLICITLY DENIED IN PHASE 1
-    // Employees, Attendance, Leave, Payroll, and Compensation collections remain
-    // closed until Phase 2+ collection schemas and field-level rules are audited.
+    // SERVER-MEDIATED ATTENDANCE & FUTURE BUSINESS COLLECTIONS
+    // Direct client SDK reads and writes to /attendance, /attendanceCorrections,
+    // and /auditLogs are strictly denied. All Live Attendance check-in, check-out,
+    // register queries, correction requests, and correction reviews execute
+    // exclusively through trusted Firebase Cloud Functions (Admin SDK) enforcing
+    // centralized RBAC, tenant/team/self boundaries, transactions, and anti-self-approval.
     // =========================================================================
     match /tenants/{tenantId}/{document=**} {
       allow read, write: if false;
@@ -234,6 +237,10 @@ service cloud.firestore {
     }
 
     match /attendance/{recordId} {
+      allow read, write: if false;
+    }
+
+    match /attendanceCorrections/{correctionId} {
       allow read, write: if false;
     }
 

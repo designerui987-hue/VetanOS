@@ -12,6 +12,11 @@ export type AuditEventType =
   | 'user.provisioned'
   | 'user.role_changed'
   | 'user.status_changed'
+  | 'attendance.checked_in'
+  | 'attendance.checked_out'
+  | 'attendance.correction_requested'
+  | 'attendance.correction_approved'
+  | 'attendance.correction_rejected'
   | 'payroll.reviewed'
   | 'payroll.approved'
   | 'payroll.locked'
@@ -27,7 +32,7 @@ export interface AuditEventActor {
 }
 
 export interface AuditEventTarget {
-  resourceType: 'user' | 'payroll_run';
+  resourceType: 'user' | 'payroll_run' | 'attendance_record' | 'attendance_correction';
   resourceId: string;
   tenantId: string;
   employeeId?: string;

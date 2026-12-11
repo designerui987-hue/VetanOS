@@ -1,8 +1,28 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import {
+  AttendanceCoreDependencies,
+  executeAttendanceCheckIn,
+  executeAttendanceCheckOut,
+  executeListAttendanceCorrections,
+  executeListAttendanceRecords,
+  executeRequestAttendanceCorrection,
+  executeReviewAttendanceCorrection,
+} from './attendance/attendanceCore';
+import {
+  AttendanceCheckInInput,
+  AttendanceCheckOutInput,
+  AttendanceCorrectionDoc,
+  AttendanceRecordDoc,
+  AttendanceSnapshot,
+  ListAttendanceCorrectionsInput,
+  ListAttendanceInput,
+  RequestAttendanceCorrectionInput,
+  ReviewAttendanceCorrectionInput,
+} from './attendance/types';
 import {
   CallerAuthContext,
   ProvisionEmployeeInput,
@@ -18,6 +38,12 @@ import {
  * Exposed Firebase Cloud Functions v2 callables:
  * - `provisionEmployeeAccount`
  * - `updateEmployeeAccountStatus`
+ * - `attendanceCheckIn`
+ * - `attendanceCheckOut`
+ * - `listAttendanceRecords`
+ * - `requestAttendanceCorrection`
+ * - `reviewAttendanceCorrection`
+ * - `listAttendanceCorrections`
  *
  * Note on Payroll Authorization (`./payrollAuthorizationCore.ts`):
  * `executeAuthorizePayrollTransition` is intentionally kept as a tested server-side
@@ -67,6 +93,278 @@ async function fetchStoredUserProfile(uid: string): Promise<StoredUserProfileRec
   } as StoredUserProfileRecord;
 }
 
+function toIsoStringOrNull(value: unknown): string | null {
+  if (value instanceof Timestamp) {
+    return value.toDate().toISOString();
+  }
+  if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: unknown }).toDate === 'function') {
+    const d = (value as { toDate: () => Date }).toDate();
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  return null;
+}
+
+function parseFirestoreAttendanceDoc(
+  docId: string,
+  data: Record<string, unknown>
+): AttendanceRecordDoc {
+  return {
+    attendanceId: typeof data.attendanceId === 'string' ? data.attendanceId : docId,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    userUid: typeof data.userUid === 'string' ? data.userUid : '',
+    workDate: typeof data.workDate === 'string' ? data.workDate : '',
+    checkInAt: toIsoStringOrNull(data.checkInAt),
+    checkOutAt: toIsoStringOrNull(data.checkOutAt),
+    workedMinutes: typeof data.workedMinutes === 'number' ? data.workedMinutes : 0,
+    attendanceStatus: data.attendanceStatus as AttendanceRecordDoc['attendanceStatus'],
+    checkInState: data.checkInState as AttendanceRecordDoc['checkInState'],
+    source: data.source as AttendanceRecordDoc['source'],
+    latestCorrectionId: typeof data.latestCorrectionId === 'string' ? data.latestCorrectionId : null,
+    latestCorrectionStatus:
+      (data.latestCorrectionStatus as AttendanceRecordDoc['latestCorrectionStatus']) ?? null,
+    createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
+    createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+    checkInIdempotencyKey:
+      typeof data.checkInIdempotencyKey === 'string' ? data.checkInIdempotencyKey : null,
+    checkOutIdempotencyKey:
+      typeof data.checkOutIdempotencyKey === 'string' ? data.checkOutIdempotencyKey : null,
+  };
+}
+
+function serializeAttendanceDocForFirestore(record: AttendanceRecordDoc): Record<string, unknown> {
+  return {
+    attendanceId: record.attendanceId,
+    tenantId: record.tenantId,
+    employeeId: record.employeeId,
+    userUid: record.userUid,
+    workDate: record.workDate,
+    checkInAt: record.checkInAt ? Timestamp.fromDate(new Date(record.checkInAt)) : null,
+    checkOutAt: record.checkOutAt ? Timestamp.fromDate(new Date(record.checkOutAt)) : null,
+    workedMinutes: record.workedMinutes,
+    attendanceStatus: record.attendanceStatus,
+    checkInState: record.checkInState,
+    source: record.source,
+    latestCorrectionId: record.latestCorrectionId,
+    latestCorrectionStatus: record.latestCorrectionStatus,
+    createdAt: Timestamp.fromDate(new Date(record.createdAt)),
+    updatedAt: FieldValue.serverTimestamp(),
+    createdByUid: record.createdByUid,
+    updatedByUid: record.updatedByUid,
+    checkInIdempotencyKey: record.checkInIdempotencyKey ?? null,
+    checkOutIdempotencyKey: record.checkOutIdempotencyKey ?? null,
+  };
+}
+
+function parseSnapshot(raw: unknown): AttendanceSnapshot {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    checkInAt: toIsoStringOrNull(s.checkInAt),
+    checkOutAt: toIsoStringOrNull(s.checkOutAt),
+    workedMinutes: typeof s.workedMinutes === 'number' ? s.workedMinutes : 0,
+    attendanceStatus: s.attendanceStatus as AttendanceSnapshot['attendanceStatus'],
+    checkInState: s.checkInState as AttendanceSnapshot['checkInState'],
+  };
+}
+
+function parseFirestoreCorrectionDoc(
+  docId: string,
+  data: Record<string, unknown>
+): AttendanceCorrectionDoc {
+  return {
+    correctionId: typeof data.correctionId === 'string' ? data.correctionId : docId,
+    attendanceId: typeof data.attendanceId === 'string' ? data.attendanceId : '',
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    requesterUid: typeof data.requesterUid === 'string' ? data.requesterUid : '',
+    workDate: typeof data.workDate === 'string' ? data.workDate : '',
+    originalSnapshot: parseSnapshot(data.originalSnapshot),
+    requestedCheckInAt: toIsoStringOrNull(data.requestedCheckInAt) ?? '',
+    requestedCheckOutAt: toIsoStringOrNull(data.requestedCheckOutAt) ?? '',
+    requestedStatus: data.requestedStatus as AttendanceCorrectionDoc['requestedStatus'],
+    reason: typeof data.reason === 'string' ? data.reason : '',
+    status: data.status as AttendanceCorrectionDoc['status'],
+    createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
+    reviewedByUid: typeof data.reviewedByUid === 'string' ? data.reviewedByUid : null,
+    reviewedByRole: (data.reviewedByRole as AttendanceCorrectionDoc['reviewedByRole']) ?? null,
+    reviewedAt: toIsoStringOrNull(data.reviewedAt),
+    reviewReason: typeof data.reviewReason === 'string' ? data.reviewReason : null,
+    appliedSnapshot: data.appliedSnapshot ? parseSnapshot(data.appliedSnapshot) : null,
+  };
+}
+
+function serializeCorrectionDocForFirestore(
+  corr: AttendanceCorrectionDoc
+): Record<string, unknown> {
+  return {
+    correctionId: corr.correctionId,
+    attendanceId: corr.attendanceId,
+    tenantId: corr.tenantId,
+    employeeId: corr.employeeId,
+    requesterUid: corr.requesterUid,
+    workDate: corr.workDate,
+    originalSnapshot: corr.originalSnapshot,
+    requestedCheckInAt: Timestamp.fromDate(new Date(corr.requestedCheckInAt)),
+    requestedCheckOutAt: Timestamp.fromDate(new Date(corr.requestedCheckOutAt)),
+    requestedStatus: corr.requestedStatus,
+    reason: corr.reason,
+    status: corr.status,
+    createdAt: Timestamp.fromDate(new Date(corr.createdAt)),
+    updatedAt: FieldValue.serverTimestamp(),
+    reviewedByUid: corr.reviewedByUid,
+    reviewedByRole: corr.reviewedByRole,
+    reviewedAt: corr.reviewedAt ? Timestamp.fromDate(new Date(corr.reviewedAt)) : null,
+    reviewReason: corr.reviewReason,
+    appliedSnapshot: corr.appliedSnapshot,
+  };
+}
+
+function buildAttendanceDeps(): AttendanceCoreDependencies {
+  const db = getNamedFirestore();
+  return {
+    getUserProfile: fetchStoredUserProfile,
+    /**
+     * Resolves verified reporting relationships strictly from server-owned `/employees`
+     * documents (never client-supplied IDs). Returns `[]` safely when `/employees` has
+     * not yet been populated for the tenant.
+     */
+    getDirectReportEmployeeIds: async (tenantId: string, managerEmployeeId: string) => {
+      const snap = await db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .where('managerId', '==', managerEmployeeId)
+        .limit(200)
+        .get();
+      return snap.docs
+        .map((d) => {
+          const empId = d.get('employeeId');
+          return typeof empId === 'string' && empId.trim() ? empId.trim() : d.id;
+        })
+        .filter(Boolean);
+    },
+    isTeamHierarchyReady: async (tenantId: string) => {
+      const snap = await db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .limit(1)
+        .get();
+      return !snap.empty;
+    },
+    runTransaction: async (fn) =>
+      db.runTransaction(async (tx) =>
+        fn({
+          getAttendanceRecord: async (attendanceId: string) => {
+            const snap = await tx.get(db.collection('attendance').doc(attendanceId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreAttendanceDoc(snap.id, data) : null;
+          },
+          setAttendanceRecord: async (record: AttendanceRecordDoc) => {
+            tx.set(
+              db.collection('attendance').doc(record.attendanceId),
+              serializeAttendanceDocForFirestore(record)
+            );
+          },
+          getCorrection: async (correctionId: string) => {
+            const snap = await tx.get(db.collection('attendanceCorrections').doc(correctionId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreCorrectionDoc(snap.id, data) : null;
+          },
+          setCorrection: async (correction: AttendanceCorrectionDoc) => {
+            tx.set(
+              db.collection('attendanceCorrections').doc(correction.correctionId),
+              serializeCorrectionDocForFirestore(correction)
+            );
+          },
+          writeAuditEvent: async (event) => {
+            const auditRef = db.collection('auditLogs').doc();
+            tx.set(auditRef, {
+              ...event,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+        })
+      ),
+    queryAttendanceRecords: async ({
+      tenantId,
+      employeeIds,
+      fromDate,
+      toDate,
+      status,
+      limit: maxLimit,
+      cursor,
+    }) => {
+      // Query strictly inside tenantId; apply server-side scope, date, status, and cursor pagination
+      let q = db.collection('attendance').where('tenantId', '==', tenantId);
+      if (employeeIds && employeeIds.length === 1) {
+        q = q.where('employeeId', '==', employeeIds[0]);
+      }
+      const snap = await q.limit(500).get();
+      const allowedSet = employeeIds ? new Set(employeeIds) : null;
+
+      let records = snap.docs
+        .map((d) => parseFirestoreAttendanceDoc(d.id, d.data()))
+        .filter((r) => {
+          if (r.tenantId !== tenantId) return false;
+          if (allowedSet && !allowedSet.has(r.employeeId)) return false;
+          if (fromDate && r.workDate < fromDate) return false;
+          if (toDate && r.workDate > toDate) return false;
+          if (status && r.attendanceStatus !== status) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const dateCmp = b.workDate.localeCompare(a.workDate);
+          return dateCmp !== 0 ? dateCmp : a.employeeId.localeCompare(b.employeeId);
+        });
+
+      if (cursor) {
+        const idx = records.findIndex((r) => r.attendanceId === cursor);
+        if (idx >= 0) {
+          records = records.slice(idx + 1);
+        }
+      }
+
+      const page = records.slice(0, maxLimit);
+      const nextCursor = records.length > maxLimit ? page[page.length - 1]?.attendanceId ?? null : null;
+      return { records: page, nextCursor };
+    },
+    queryCorrections: async ({ tenantId, employeeIds, status, limit: maxLimit }) => {
+      let q = db.collection('attendanceCorrections').where('tenantId', '==', tenantId);
+      if (employeeIds && employeeIds.length === 1) {
+        q = q.where('employeeId', '==', employeeIds[0]);
+      }
+      const snap = await q.limit(300).get();
+      const allowedSet = employeeIds ? new Set(employeeIds) : null;
+
+      return snap.docs
+        .map((d) => parseFirestoreCorrectionDoc(d.id, d.data()))
+        .filter((c) => {
+          if (c.tenantId !== tenantId) return false;
+          if (allowedSet && !allowedSet.has(c.employeeId)) return false;
+          if (status && c.status !== status) return false;
+          return true;
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, maxLimit);
+    },
+    generateCorrectionId: () => `corr_${randomUUID().replace(/-/g, '')}`,
+  };
+}
+
+function mapAttendanceError(err: unknown, fallbackMessage: string): never {
+  if (err instanceof ProvisioningError) {
+    throw new HttpsError(err.code, err.message);
+  }
+  throw new HttpsError('internal', fallbackMessage);
+}
+
 /**
  * Generates a cryptographically secure 14-character initial password
  * containing uppercase, lowercase, digits, and safe special characters.
@@ -92,7 +390,6 @@ function generateSecureInitialPassword(): string {
     chars.push(all[randomInt(all.length)]);
   }
 
-  // Fisher-Yates shuffle using crypto.randomInt
   for (let i = chars.length - 1; i > 0; i -= 1) {
     const j = randomInt(i + 1);
     const tmp = chars[i];
@@ -142,13 +439,7 @@ export const provisionEmployeeAccount = onCall<Partial<ProvisionEmployeeInput>>(
         generateInitialPassword: generateSecureInitialPassword,
       });
     } catch (err: unknown) {
-      if (err instanceof ProvisioningError) {
-        throw new HttpsError(err.code, err.message);
-      }
-      throw new HttpsError(
-        'internal',
-        'An unexpected error occurred while provisioning the employee account.'
-      );
+      mapAttendanceError(err, 'An unexpected error occurred while provisioning the employee account.');
     }
   }
 );
@@ -181,12 +472,108 @@ export const updateEmployeeAccountStatus = onCall<Partial<UpdateEmployeeAccountS
         },
       });
     } catch (err: unknown) {
-      if (err instanceof ProvisioningError) {
-        throw new HttpsError(err.code, err.message);
-      }
-      throw new HttpsError(
-        'internal',
+      mapAttendanceError(
+        err,
         'An unexpected error occurred while synchronizing employee account status.'
+      );
+    }
+  }
+);
+
+export const attendanceCheckIn = onCall<Partial<AttendanceCheckInInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeAttendanceCheckIn(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAttendanceDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while recording check-in.');
+    }
+  }
+);
+
+export const attendanceCheckOut = onCall<Partial<AttendanceCheckOutInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeAttendanceCheckOut(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAttendanceDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while recording check-out.');
+    }
+  }
+);
+
+export const listAttendanceRecords = onCall<Partial<ListAttendanceInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListAttendanceRecords(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAttendanceDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while loading attendance records.');
+    }
+  }
+);
+
+export const requestAttendanceCorrection = onCall<Partial<RequestAttendanceCorrectionInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeRequestAttendanceCorrection(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAttendanceDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(
+        err,
+        'An unexpected error occurred while submitting the attendance correction request.'
+      );
+    }
+  }
+);
+
+export const reviewAttendanceCorrection = onCall<Partial<ReviewAttendanceCorrectionInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeReviewAttendanceCorrection(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAttendanceDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(
+        err,
+        'An unexpected error occurred while reviewing the attendance correction request.'
+      );
+    }
+  }
+);
+
+export const listAttendanceCorrections = onCall<Partial<ListAttendanceCorrectionsInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListAttendanceCorrections(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAttendanceDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(
+        err,
+        'An unexpected error occurred while loading attendance correction records.'
       );
     }
   }

@@ -393,11 +393,19 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <div className="font-medium text-[#14161c]">
-                    Attendance, Leave &amp; India Payroll
+                    Attendance &amp; Corrections (`/attendance`, `/attendanceCorrections`)
                   </div>
                   <div className="text-[12px] text-[#7b7f8a]">
-                    `/attendance`, `/leaves`, `/payroll`, `/compensation`, `/auditLogs` remain
-                    deny-by-default
+                    Server-mediated Cloud Functions foundation built; direct client writes denied
+                  </div>
+                </div>
+                <StatusLabel tone="accent">Functions Ready (Pending Deploy)</StatusLabel>
+              </div>
+              <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium text-[#14161c]">Leave &amp; India Payroll</div>
+                  <div className="text-[12px] text-[#7b7f8a]">
+                    `/leaves`, `/payroll`, `/compensation`, `/auditLogs` remain deny-by-default
                   </div>
                 </div>
                 <StatusLabel tone="muted">Deferred</StatusLabel>
@@ -413,6 +421,25 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               <h2 className="text-[15px] font-medium text-[#14161c] m-0">Quick Actions</h2>
             </div>
             <div className="divide-y divide-[#e6e7ea]">
+              <button
+                type="button"
+                onClick={() => onNavigate('attendance')}
+                className="w-full px-5 py-3.5 text-left hover:bg-[#f5f8fd] flex items-center justify-between gap-3 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <ShieldCheck className="w-4 h-4 text-[#2b8bf2] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-medium text-[#14161c]">
+                      Open Attendance &amp; Check-In
+                    </div>
+                    <div className="text-[12px] text-[#7b7f8a] truncate">
+                      Server-timestamped IST attendance register and corrections
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-[#7b7f8a] shrink-0" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => onNavigate('people')}

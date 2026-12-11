@@ -704,4 +704,95 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       })
     );
   });
+
+  it('12. Denies direct client reads and writes to /attendance, /attendanceCorrections, and /auditLogs for all roles including SUPER_ADMIN', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.collection('attendance').doc('meridian-cloud__emp-5__2026-12-11').set({
+        attendanceId: 'meridian-cloud__emp-5__2026-12-11',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-5',
+        workDate: '2026-12-11',
+        attendanceStatus: 'PRESENT',
+      });
+      await adminDb.collection('attendanceCorrections').doc('corr-1').set({
+        correctionId: 'corr-1',
+        attendanceId: 'meridian-cloud__emp-5__2026-12-11',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-5',
+        status: 'PENDING',
+      });
+      await adminDb.collection('auditLogs').doc('audit-1').set({
+        eventType: 'attendance.checked_in',
+        tenantId: 'meridian-cloud',
+      });
+    });
+
+    const contexts = [
+      testEnv.authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      }),
+      testEnv.authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      }),
+      testEnv.authenticatedContext('uid-m-tadmin', {
+        email: 'tadmin@meridiancloud.in',
+        email_verified: true,
+      }),
+      testEnv.authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      }),
+    ];
+
+    for (const ctx of contexts) {
+      const db = ctx.firestore();
+
+      // /attendance: no direct client read, create, update, or delete
+      await assertFails(db.collection('attendance').doc('meridian-cloud__emp-5__2026-12-11').get());
+      await assertFails(
+        db.collection('attendance').doc('meridian-cloud__emp-5__2026-12-12').set({
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-5',
+          workDate: '2026-12-12',
+          attendanceStatus: 'PRESENT',
+        })
+      );
+      await assertFails(
+        db.collection('attendance').doc('meridian-cloud__emp-5__2026-12-11').update({
+          attendanceStatus: 'LATE',
+        })
+      );
+      await assertFails(
+        db.collection('attendance').doc('meridian-cloud__emp-5__2026-12-11').delete()
+      );
+
+      // /attendanceCorrections: no direct client read, create, update, or delete
+      await assertFails(db.collection('attendanceCorrections').doc('corr-1').get());
+      await assertFails(
+        db.collection('attendanceCorrections').doc('corr-2').set({
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-5',
+          status: 'APPROVED',
+        })
+      );
+      await assertFails(
+        db.collection('attendanceCorrections').doc('corr-1').update({
+          status: 'APPROVED',
+        })
+      );
+
+      // /auditLogs: strictly immutable and server-only
+      await assertFails(db.collection('auditLogs').doc('audit-1').get());
+      await assertFails(
+        db.collection('auditLogs').doc('audit-2').set({
+          eventType: 'attendance.correction_approved',
+          tenantId: 'meridian-cloud',
+        })
+      );
+      await assertFails(db.collection('auditLogs').doc('audit-1').delete());
+    }
+  });
 });

@@ -1,0 +1,681 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  Building2,
+  CalendarDays,
+  ChevronDown,
+  Clock,
+  Command,
+  ExternalLink,
+  IndianRupee,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RotateCcw,
+  Search,
+  Users,
+  X,
+} from 'lucide-react';
+import { PERSONAS } from '../data/vetanosSeed';
+import { HrmsStore, WorkspaceModule } from '../state/useHrmsStore';
+import { ModalDialog, PopoverMenu } from './ui';
+
+interface WorkspaceShellProps {
+  store: HrmsStore;
+  children: React.ReactNode;
+}
+
+const SIDEBAR_PREF_KEY = 'vetanos_sidebar_collapsed_v1';
+
+const NAV_ITEMS: Array<{
+  id: WorkspaceModule;
+  label: string;
+  section: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'dashboard', label: 'Overview', section: 'Workspace', icon: LayoutDashboard },
+  { id: 'people', label: 'People & Org', section: 'Core HR', icon: Users },
+  { id: 'attendance', label: 'Attendance', section: 'Time & Leave', icon: Clock },
+  { id: 'leave', label: 'Leave & Holidays', section: 'Time & Leave', icon: CalendarDays },
+  { id: 'payroll', label: 'India Payroll', section: 'Finance', icon: IndianRupee },
+];
+
+const MODULE_TITLES: Record<WorkspaceModule, string> = {
+  dashboard: 'Executive Overview',
+  people: 'People & Org Chart',
+  attendance: 'Attendance & Shifts',
+  leave: 'Leave & Holidays',
+  payroll: 'India Payroll Pipeline',
+};
+
+export function WorkspaceShell({ store, children }: WorkspaceShellProps) {
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_PREF_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
+  const [cmdSelectedIdx, setCmdSelectedIdx] = useState(0);
+
+  const unreadCount = store.notifications.filter((n) => !n.read).length;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_PREF_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((o) => !o);
+        setCmdQuery('');
+        setCmdSelectedIdx(0);
+      } else if (e.key === 'Escape' && mobileNavOpen) {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
+
+  const commandResults = useMemo(() => {
+    const q = cmdQuery.trim().toLowerCase();
+    const moduleEntries = NAV_ITEMS.map((item) => ({
+      id: `mod-${item.id}`,
+      group: 'Modules',
+      title: item.label,
+      subtitle: MODULE_TITLES[item.id],
+      action: () => {
+        store.setActiveModule(item.id);
+        setCmdOpen(false);
+      },
+    }));
+
+    const empEntries = store.employees.slice(0, 8).map((emp) => ({
+      id: `emp-${emp.id}`,
+      group: 'Employees',
+      title: emp.name,
+      subtitle: `${emp.code} · ${emp.designation} · ${emp.department}`,
+      action: () => {
+        store.setActiveModule('people');
+        setCmdOpen(false);
+        store.pushToast(`Located ${emp.name}`, `${emp.designation} (${emp.location})`);
+      },
+    }));
+
+    const quickEntries = [
+      {
+        id: 'act-clock',
+        group: 'Quick Actions',
+        title: 'Toggle Today Clock-In / Clock-Out',
+        subtitle: 'Record live IST attendance timestamp',
+        action: () => {
+          store.clockToggleSelf();
+          setCmdOpen(false);
+        },
+      },
+      {
+        id: 'act-landing',
+        group: 'Quick Actions',
+        title: 'View Halden Landing Page',
+        subtitle: 'Return to interactive sky-tear landing experience',
+        action: () => {
+          store.setView('landing');
+          setCmdOpen(false);
+        },
+      },
+      {
+        id: 'act-reset',
+        group: 'Quick Actions',
+        title: 'Reset Seeded Demo Data',
+        subtitle: 'Restore Meridian Cloud & Apex FinTech records',
+        action: () => {
+          store.resetDemoData();
+          setCmdOpen(false);
+        },
+      },
+    ];
+
+    const all = [...moduleEntries, ...quickEntries, ...empEntries];
+    if (!q) return all;
+    return all.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.subtitle.toLowerCase().includes(q) ||
+        item.group.toLowerCase().includes(q)
+    );
+  }, [cmdQuery, store]);
+
+  useEffect(() => {
+    setCmdSelectedIdx(0);
+  }, [cmdQuery, cmdOpen]);
+
+  const activeEntityLabel =
+    store.entityFilter === 'ALL'
+      ? `All Entities (${store.tenantEntities.length})`
+      : store.tenantEntities.find((e) => e.id === store.entityFilter)?.code ?? 'Entity';
+
+  const renderSidebarContent = (collapsed: boolean) => (
+    <div className="h-full flex flex-col justify-between bg-white">
+      <div>
+        {/* Brand lockup matching Halden white box + sharp controls */}
+        <div
+          className={`h-[60px] border-b border-[#e6e7ea] flex items-center ${
+            collapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => store.setView('landing')}
+            title="VetanOS — Return to Landing Page"
+            className="inline-flex items-center gap-2.5 text-[#14161c] cursor-pointer whitespace-nowrap"
+          >
+            <svg className="w-[18px] h-[18px] shrink-0" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M3 17C3 9.268 9.268 3 17 3" stroke="#14161c" strokeWidth="2.6" strokeLinecap="square" />
+              <path d="M8.5 17C8.5 12.305 12.305 8.5 17 8.5" stroke="#14161c" strokeWidth="2.1" strokeLinecap="square" />
+            </svg>
+            {!collapsed && (
+              <span className="text-[20px] font-medium tracking-[-0.03em] leading-none">VetanOS</span>
+            )}
+          </button>
+
+          {!collapsed && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => store.setView('landing')}
+                title="View Landing Page"
+                aria-label="View Landing Page"
+                className="w-8 h-8 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] flex items-center justify-center text-[#7b7f8a] cursor-pointer transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(true)}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                className="hidden lg:flex w-8 h-8 border border-[#e6e7ea] hover:border-[#14161c] hover:text-[#14161c] items-center justify-center text-[#7b7f8a] cursor-pointer transition-colors"
+              >
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Tenant Banner */}
+        {!collapsed ? (
+          <div className="px-4 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc]">
+            <div className="text-[11px] uppercase tracking-[0.1em] text-[#7b7f8a] mb-0.5">
+              Active Tenant
+            </div>
+            <div className="text-[14px] font-medium text-[#14161c] truncate">
+              {store.persona.tenantName}
+            </div>
+            <div className="text-[12px] text-[#7b7f8a] tabular-nums">
+              {store.allTenantEmployees.length} employees · INR (₹)
+            </div>
+          </div>
+        ) : (
+          <div className="py-2.5 border-b border-[#e6e7ea] flex justify-center">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              className="w-9 h-9 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] flex items-center justify-center text-[#7b7f8a] cursor-pointer transition-colors"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Navigation Links */}
+        <nav aria-label="HRMS modules" className="py-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = store.activeModule === item.id;
+            const pendingBadge =
+              item.id === 'leave'
+                ? store.leaveRequests.filter((l) => l.status === 'PENDING').length
+                : item.id === 'attendance'
+                  ? store.attendance.filter((a) => a.regularization?.status === 'PENDING').length
+                  : 0;
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={collapsed ? item.label : undefined}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => {
+                  store.setActiveModule(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`relative w-full h-[44px] ${
+                  collapsed ? 'px-0 justify-center' : 'px-4 justify-between'
+                } flex items-center text-[14.5px] whitespace-nowrap cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#f2f7fe] text-[#14161c] font-medium'
+                    : 'text-[#7b7f8a] hover:bg-[#f7f8fa] hover:text-[#14161c]'
+                }`}
+              >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#2b8bf2]"
+                  />
+                )}
+                <span className="inline-flex items-center gap-3">
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#2b8bf2]' : 'text-[#7b7f8a]'}`} />
+                  {!collapsed && <span>{item.label}</span>}
+                </span>
+                {!collapsed && pendingBadge > 0 && (
+                  <span className="text-[12px] font-medium text-[#2b8bf2] tabular-nums">
+                    {pendingBadge}
+                  </span>
+                )}
+                {collapsed && pendingBadge > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2.5 right-3 w-[6px] h-[6px] bg-[#2b8bf2]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Bottom Persona + Utility Footer */}
+      {!collapsed ? (
+        <div className="border-t border-[#e6e7ea] p-3.5 space-y-2">
+          <div className="px-1">
+            <div className="text-[13.5px] font-medium text-[#14161c] truncate">
+              {store.persona.name}
+            </div>
+            <div className="text-[12px] text-[#7b7f8a] truncate">{store.persona.roleLabel}</div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={store.resetDemoData}
+              className="h-[34px] px-2 border border-[#e6e7ea] hover:border-[#14161c] text-[12px] font-medium text-[#14161c] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => store.setView('login')}
+              className="h-[34px] px-2 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] text-[12px] font-medium text-[#14161c] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Switch Role</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="border-t border-[#e6e7ea] py-3 flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={store.resetDemoData}
+            title="Reset Demo Data"
+            aria-label="Reset Demo Data"
+            className="w-9 h-9 border border-[#e6e7ea] hover:border-[#14161c] text-[#14161c] flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => store.setView('login')}
+            title={`Switch Role (${store.persona.name})`}
+            aria-label="Switch Role"
+            className="w-9 h-9 border border-[#e6e7ea] hover:border-[#2b8bf2] hover:text-[#2b8bf2] text-[#14161c] flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#bdbdbd] p-[6px] workspace-shell-frame">
+      <div className="max-w-[1480px] mx-auto bg-white min-h-[calc(100vh-12px)] flex border border-[#e6e7ea] workspace-shell-frame">
+        {/* Desktop Sidebar */}
+        <aside
+          className={`hidden lg:block shrink-0 border-r border-[#e6e7ea] transition-[width] duration-200 halden-ease no-print ${
+            sidebarCollapsed ? 'w-[64px]' : 'w-[248px]'
+          }`}
+        >
+          {renderSidebarContent(sidebarCollapsed)}
+        </aside>
+
+        {/* Mobile Sidebar Drawer */}
+        {mobileNavOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Workspace navigation"
+            className="fixed inset-0 z-50 lg:hidden bg-[#14161c]/45 flex no-print"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setMobileNavOpen(false);
+            }}
+          >
+            <div className="w-[264px] h-full bg-white border-r border-[#e6e7ea] shadow-xl">
+              {renderSidebarContent(false)}
+            </div>
+          </div>
+        )}
+
+        {/* Main Workspace Area */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Top Bar */}
+          <header className="h-[60px] px-4 md:px-6 border-b border-[#e6e7ea] flex items-center justify-between gap-4 bg-white sticky top-0 z-20 no-print">
+            {/* Left: Mobile toggle + Breadcrumb */}
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                aria-label="Open navigation menu"
+                onClick={() => setMobileNavOpen(true)}
+                className="lg:hidden w-9 h-9 bg-[#2b8bf2] text-white flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+
+              <div className="flex items-center gap-2 text-[13.5px] min-w-0">
+                <span className="hidden sm:inline text-[#7b7f8a] whitespace-nowrap">
+                  {store.persona.tenantName}
+                </span>
+                <span className="hidden sm:inline text-[#e6e7ea]">/</span>
+                <span className="font-medium text-[#14161c] truncate">
+                  {MODULE_TITLES[store.activeModule]}
+                </span>
+              </div>
+            </div>
+
+            {/* Right Controls */}
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              {/* Command Palette Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  setCmdOpen(true);
+                  setCmdQuery('');
+                }}
+                className="hidden md:inline-flex items-center gap-2 h-[36px] px-3 border border-[#e6e7ea] hover:border-[#14161c] text-[13px] text-[#7b7f8a] hover:text-[#14161c] cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>Quick jump</span>
+                <span className="ml-2 text-[11px] font-medium text-[#14161c] inline-flex items-center gap-0.5">
+                  <Command className="w-3 h-3" />K
+                </span>
+              </button>
+
+              {/* Legal Entity Selector */}
+              <div className="relative flex items-center border border-[#e6e7ea] h-[36px] px-2.5 bg-white">
+                <Building2 className="w-3.5 h-3.5 text-[#2b8bf2] mr-1.5 shrink-0" />
+                <select
+                  aria-label="Filter by legal entity"
+                  value={store.entityFilter}
+                  onChange={(e) => store.setEntityFilter(e.target.value)}
+                  className="text-[13px] font-medium text-[#14161c] bg-transparent pr-1 focus:outline-none cursor-pointer"
+                >
+                  <option value="ALL">All Entities ({store.tenantEntities.length})</option>
+                  {store.tenantEntities.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      {ent.code} · {ent.ptState}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Notifications Popover */}
+              <PopoverMenu
+                open={notifOpen}
+                onClose={() => setNotifOpen(false)}
+                panelClassName="w-[320px] sm:w-[360px]"
+                trigger={
+                  <button
+                    type="button"
+                    aria-label="Notifications"
+                    aria-expanded={notifOpen}
+                    aria-haspopup="true"
+                    onClick={() => {
+                      setNotifOpen((o) => !o);
+                      setRoleMenuOpen(false);
+                    }}
+                    className="relative w-[36px] h-[36px] border border-[#e6e7ea] hover:border-[#14161c] flex items-center justify-center text-[#14161c] cursor-pointer transition-colors"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {unreadCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 bg-[#2b8bf2] text-white text-[10px] font-medium flex items-center justify-center tabular-nums">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
+                }
+              >
+                <div className="px-4 py-3 border-b border-[#e6e7ea] flex items-center justify-between">
+                  <span className="text-[13.5px] font-medium text-[#14161c]">
+                    Notifications ({unreadCount} unread)
+                  </span>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={store.markAllNotificationsRead}
+                      className="text-[12px] font-medium text-[#2b8bf2] hover:text-[#1f78dc] cursor-pointer"
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-[320px] overflow-y-auto divide-y divide-[#e6e7ea]">
+                  {store.notifications.length === 0 ? (
+                    <div className="p-5 text-[13.5px] text-[#7b7f8a]">
+                      No notifications for this tenant.
+                    </div>
+                  ) : (
+                    store.notifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          store.markNotificationRead(n.id);
+                          store.setActiveModule(n.module);
+                          setNotifOpen(false);
+                        }}
+                        className={`w-full text-left p-3.5 hover:bg-[#f7f8fa] transition-colors cursor-pointer ${
+                          n.read ? 'opacity-70' : 'bg-[#f8fbff]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-0.5">
+                          <span className="text-[13.5px] font-medium text-[#14161c]">{n.title}</span>
+                          <span className="text-[11.5px] text-[#7b7f8a] whitespace-nowrap">
+                            {n.timestamp}
+                          </span>
+                        </div>
+                        <p className="text-[12.5px] text-[#7b7f8a] m-0 leading-snug">{n.detail}</p>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </PopoverMenu>
+
+              {/* Quick Role Switcher Popover */}
+              <PopoverMenu
+                open={roleMenuOpen}
+                onClose={() => setRoleMenuOpen(false)}
+                panelClassName="w-[290px]"
+                trigger={
+                  <button
+                    type="button"
+                    aria-expanded={roleMenuOpen}
+                    aria-haspopup="menu"
+                    onClick={() => {
+                      setRoleMenuOpen((o) => !o);
+                      setNotifOpen(false);
+                    }}
+                    className="h-[36px] px-3 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <span className="hidden sm:inline">{store.persona.roleLabel}</span>
+                    <span className="sm:hidden">Role</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                }
+              >
+                <div className="px-3.5 py-2.5 border-b border-[#e6e7ea] text-[12px] text-[#7b7f8a]">
+                  Instant Demo Role &amp; Tenant Switch ({activeEntityLabel})
+                </div>
+                <div className="divide-y divide-[#e6e7ea] max-h-[340px] overflow-y-auto">
+                  {PERSONAS.map((p) => {
+                    const isCur = p.id === store.persona.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          store.signInAs(p.id, store.activeModule);
+                          setRoleMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-3.5 py-2.5 hover:bg-[#f5f8fd] transition-colors cursor-pointer ${
+                          isCur ? 'bg-[#f2f7fe]' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-[13.5px] font-medium text-[#14161c]">
+                            {p.roleLabel}
+                          </span>
+                          {isCur && (
+                            <span className="text-[11px] font-medium text-[#2b8bf2]">Active</span>
+                          )}
+                        </div>
+                        <div className="text-[12px] text-[#7b7f8a]">
+                          {p.name} · {p.tenantName}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </PopoverMenu>
+            </div>
+          </header>
+
+          {/* Active Module Content */}
+          <main className="flex-1 p-5 md:p-8 bg-white workspace-main-content">{children}</main>
+        </div>
+      </div>
+
+      {/* ================= ⌘K COMMAND PALETTE ================= */}
+      <ModalDialog
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        ariaLabel="Quick jump command palette"
+        maxWidthClass="max-w-[540px]"
+        alignTop
+        hideHeader
+      >
+        <div className="flex items-center gap-3 px-4 h-[52px] border-b border-[#e6e7ea]">
+          <Search className="w-4 h-4 text-[#7b7f8a] shrink-0" />
+          <input
+            type="text"
+            autoFocus
+            value={cmdQuery}
+            onChange={(e) => setCmdQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setCmdSelectedIdx((prev) =>
+                  commandResults.length > 0 ? (prev + 1) % commandResults.length : 0
+                );
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setCmdSelectedIdx((prev) =>
+                  commandResults.length > 0
+                    ? (prev - 1 + commandResults.length) % commandResults.length
+                    : 0
+                );
+              } else if (e.key === 'Enter' && commandResults[cmdSelectedIdx]) {
+                e.preventDefault();
+                commandResults[cmdSelectedIdx].action();
+              }
+            }}
+            placeholder="Jump to module, employee, or payroll action..."
+            className="flex-1 text-[14.5px] text-[#14161c] placeholder:text-[#7b7f8a] focus:outline-none"
+          />
+          <button
+            type="button"
+            aria-label="Close command palette"
+            onClick={() => setCmdOpen(false)}
+            className="text-[#7b7f8a] hover:text-[#14161c] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="max-h-[340px] overflow-y-auto divide-y divide-[#e6e7ea]">
+          {commandResults.length === 0 ? (
+            <div className="p-6 text-center text-[14px] text-[#7b7f8a]">
+              No matching modules or employees found.
+            </div>
+          ) : (
+            commandResults.map((res, idx) => (
+              <button
+                key={res.id}
+                type="button"
+                onMouseEnter={() => setCmdSelectedIdx(idx)}
+                onClick={res.action}
+                className={`w-full px-4 py-3 text-left flex items-center justify-between gap-4 cursor-pointer transition-colors ${
+                  idx === cmdSelectedIdx ? 'bg-[#f2f7fe]' : 'hover:bg-[#f5f8fd]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[#14161c] truncate">{res.title}</div>
+                  <div className="text-[12.5px] text-[#7b7f8a] truncate">{res.subtitle}</div>
+                </div>
+                <span className="text-[11.5px] text-[#7b7f8a] shrink-0">{res.group}</span>
+              </button>
+            ))
+          )}
+        </div>
+      </ModalDialog>
+
+      {/* ================= TOASTS ================= */}
+      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-[360px] no-print">
+        {store.toasts.map((t) => (
+          <div
+            key={t.id}
+            role="status"
+            className="bg-[#14161c] text-white px-4 py-3 border border-[#2c303a] shadow-[0_14px_34px_rgba(20,22,28,0.28)] flex items-start justify-between gap-3"
+          >
+            <div>
+              <div className="text-[13.5px] font-medium leading-snug">{t.title}</div>
+              {t.detail && <div className="text-[12px] text-white/70 mt-0.5">{t.detail}</div>}
+            </div>
+            <button
+              type="button"
+              onClick={() => store.dismissToast(t.id)}
+              className="text-white/60 hover:text-white cursor-pointer"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

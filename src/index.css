@@ -1,0 +1,184 @@
+@import "tailwindcss";
+
+:root {
+  --sans: 'Inter Tight', "Helvetica Neue", Arial, sans-serif;
+  --serif: 'Newsreader', "Iowan Old Style", Georgia, serif;
+  --blue: #2b8bf2;
+  --blue-hover: #1f78dc;
+  --ink: #14161c;
+  --muted: #7b7f8a;
+  --line: #e6e7ea;
+  --paper: #ffffff;
+  --surface: #f7f8fa;
+  --backdrop: #bdbdbd;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --ok: #16a34a;
+  --warn: #d97706;
+  --danger: #dc2626;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    background: var(--backdrop);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.5;
+    letter-spacing: -0.01em;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+}
+
+.font-serif-editorial {
+  font-family: var(--serif);
+  font-weight: 340;
+  font-optical-sizing: auto;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.halden-ease {
+  transition-timing-function: cubic-bezier(.2, .8, .2, 1);
+}
+
+/* Marquee animation for customer logo strip */
+@keyframes halden-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-33.333333%, 0, 0);
+  }
+}
+
+.halden-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: halden-marquee 26s linear infinite;
+}
+
+.halden-marquee-wrap:hover .halden-marquee-track {
+  animation-play-state: paused;
+}
+
+/* Line mask reveal */
+.line-mask {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.1em;
+  margin-bottom: -0.1em;
+}
+
+.line-inner {
+  display: block;
+  transform: translateY(112%);
+  transition: transform 1s var(--ease);
+}
+
+.line-mask:nth-child(2) .line-inner {
+  transition-delay: 90ms;
+}
+
+.is-visible .line-inner {
+  transform: translateY(0);
+}
+
+/* Scroll reveal */
+.halden-reveal {
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 0.8s var(--ease), transform 0.85s var(--ease);
+}
+
+.is-visible .halden-reveal {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Avatar staggered pop-in */
+.halden-avatar {
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 0.5s var(--ease), transform 0.6s var(--ease);
+}
+
+.is-visible .halden-avatar {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Print payslip utility — isolates printable modal sheet from workspace chrome */
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body.print-modal-active .workspace-shell-frame {
+    background: #ffffff !important;
+    padding: 0 !important;
+    border: none !important;
+  }
+
+  body.print-modal-active .workspace-main-content > *:not(.print-modal-backdrop) {
+    display: none !important;
+  }
+
+  body.print-modal-active .print-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  body.print-modal-active .print-modal-sheet {
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 1px solid #d4d6dc !important;
+    box-shadow: none !important;
+    padding: 20px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line-inner,
+  .halden-reveal,
+  .halden-avatar {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  .halden-marquee-track {
+    animation: none !important;
+  }
+}

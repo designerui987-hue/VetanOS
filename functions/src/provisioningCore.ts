@@ -13,6 +13,8 @@ import {
   isSupportedRole,
   isValidAccountStatus,
 } from './rbac';
+import { resolveAndVerifyOperationalTenant } from './tenant/tenantCore';
+import type { TenantRecord } from './tenant/types';
 
 export {
   ASSIGNABLE_ROLES_BY_CALLER,
@@ -104,6 +106,7 @@ export class ProvisioningError extends Error {
 
 export interface ProvisioningDependencies {
   getCallerProfile: (uid: string) => Promise<StoredUserProfileRecord | null>;
+  getTenantById?: (tenantId: string) => Promise<TenantRecord | null>;
   createAuthUser: (params: {
     email: string;
     password: string;
@@ -119,6 +122,7 @@ export interface ProvisioningDependencies {
 
 export interface AccountStatusDependencies {
   getUserProfile: (uid: string) => Promise<StoredUserProfileRecord | null>;
+  getTenantById?: (tenantId: string) => Promise<TenantRecord | null>;
   getAuthUserDisabled: (uid: string) => Promise<boolean>;
   setAuthUserDisabled: (uid: string, disabled: boolean) => Promise<void>;
   updateUserProfileStatus: (uid: string, status: UserAccountStatus) => Promise<void>;
@@ -286,6 +290,9 @@ export async function executeProvisionEmployeeAccount(
     deps.getCallerProfile,
     'administration.provision_users'
   );
+  if (deps.getTenantById) {
+    await resolveAndVerifyOperationalTenant(callerProfile.tenantId, deps.getTenantById);
+  }
   const callerPrincipal = buildTrustedLivePrincipal(callerAuth as CallerAuthContext, callerProfile);
 
   if (!rawInput || typeof rawInput !== 'object') {
@@ -476,6 +483,9 @@ export async function executeUpdateEmployeeAccountStatus(
     deps.getUserProfile,
     'administration.update_user_status'
   );
+  if (deps.getTenantById) {
+    await resolveAndVerifyOperationalTenant(callerProfile.tenantId, deps.getTenantById);
+  }
   const callerPrincipal = buildTrustedLivePrincipal(callerAuth as CallerAuthContext, callerProfile);
 
   if (!rawInput || typeof rawInput !== 'object') {

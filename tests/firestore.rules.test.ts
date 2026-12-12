@@ -795,4 +795,63 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       await assertFails(db.collection('auditLogs').doc('audit-1').delete());
     }
   });
+
+  it('13. Denies direct client reads/writes on /platformAdmins and /tenants and rejects platform roles on /users', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.collection('platformAdmins').doc('uid-m-super').set({
+        uid: 'uid-m-super',
+        email: 'super@meridiancloud.in',
+        platformRole: 'PLATFORM_SUPER_ADMIN',
+        status: 'ACTIVE',
+      });
+      await db.collection('tenants').doc('meridian-cloud').set({
+        tenantId: 'meridian-cloud',
+        name: 'Meridian Cloud',
+        status: 'ACTIVE',
+      });
+    });
+
+    const superDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'vikram@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    for (const db of [superDb, empDb, unauthDb]) {
+      await assertFails(db.collection('platformAdmins').doc('uid-m-super').get());
+      await assertFails(
+        db.collection('platformAdmins').doc('uid-m-emp').set({
+          uid: 'uid-m-emp',
+          platformRole: 'PLATFORM_SUPER_ADMIN',
+          status: 'ACTIVE',
+        })
+      );
+      await assertFails(db.collection('tenants').doc('meridian-cloud').get());
+      await assertFails(
+        db.collection('tenants').doc('rogue-tenant').set({
+          tenantId: 'rogue-tenant',
+          status: 'ACTIVE',
+        })
+      );
+    }
+
+    // Tenant SUPER_ADMIN cannot assign PLATFORM_SUPER_ADMIN or PLATFORM_SUPPORT in /users
+    for (const platformRole of ['PLATFORM_SUPER_ADMIN', 'PLATFORM_SUPPORT']) {
+      await assertFails(
+        superDb.collection('users').doc('uid-m-emp').update({
+          role: platformRole,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        })
+      );
+    }
+  });
 });

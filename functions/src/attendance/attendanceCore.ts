@@ -14,6 +14,8 @@ import {
   StoredUserProfileRecord,
   normalizeEmail,
 } from '../provisioningCore';
+import { resolveAndVerifyOperationalTenant } from '../tenant/tenantCore';
+import type { TenantRecord } from '../tenant/types';
 import {
   AttendanceCheckInInput,
   AttendanceCheckOutInput,
@@ -73,6 +75,7 @@ export interface AttendanceTransactionContext {
 
 export interface AttendanceCoreDependencies {
   getUserProfile: (uid: string) => Promise<StoredUserProfileRecord | null>;
+  getTenantById?: (tenantId: string) => Promise<TenantRecord | null>;
   /**
    * Server-resolved reporting subtree employee IDs for a MANAGER within a tenant.
    * Must NEVER be populated from client-supplied request payloads.
@@ -194,6 +197,10 @@ async function resolveVerifiedLiveCaller(
       'failed-precondition',
       'User profile is missing valid tenantId or employeeId bindings.'
     );
+  }
+
+  if (deps.getTenantById) {
+    await resolveAndVerifyOperationalTenant(profile.tenantId, deps.getTenantById);
   }
 
   const principal: TrustedAuthPrincipal = {

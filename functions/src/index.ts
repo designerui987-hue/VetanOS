@@ -39,6 +39,21 @@ import {
   executeProvisionEmployeeAccount,
   executeUpdateEmployeeAccountStatus,
 } from './provisioningCore';
+import type { AuditEventRecord } from './rbac';
+import {
+  TenantCoreDependencies,
+  executeAssignPlatformAdmin,
+  executeCreateTenant,
+  executeListTenantsMetadata,
+  executeUpdateTenantStatus,
+} from './tenant/tenantCore';
+import type {
+  AssignPlatformAdminInput,
+  CreateTenantInput,
+  PlatformAdminRecord,
+  TenantRecord,
+  UpdateTenantStatusInput,
+} from './tenant/types';
 
 /**
  * Exposed Firebase Cloud Functions v2 callables:
@@ -97,6 +112,115 @@ async function fetchStoredUserProfile(uid: string): Promise<StoredUserProfileRec
     role: data.role,
     status: data.status,
   } as StoredUserProfileRecord;
+}
+
+function parseFirestoreTenantDoc(docId: string, data: Record<string, unknown>): TenantRecord {
+  return {
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : docId,
+    name: typeof data.name === 'string' ? data.name : '',
+    status: data.status as TenantRecord['status'],
+    planCode: (data.planCode as TenantRecord['planCode']) ?? 'STANDARD',
+    primaryDomain: typeof data.primaryDomain === 'string' ? data.primaryDomain : null,
+    ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : null,
+    statusReason: typeof data.statusReason === 'string' ? data.statusReason : null,
+    createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
+    createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+  };
+}
+
+async function fetchStoredTenantRecord(tenantId: string): Promise<TenantRecord | null> {
+  const snap = await getNamedFirestore().collection('tenants').doc(tenantId).get();
+  if (!snap.exists) return null;
+  const data = snap.data();
+  return data ? parseFirestoreTenantDoc(snap.id, data) : null;
+}
+
+function parseFirestorePlatformAdminDoc(
+  docId: string,
+  data: Record<string, unknown>
+): PlatformAdminRecord {
+  return {
+    uid: typeof data.uid === 'string' ? data.uid : docId,
+    email: typeof data.email === 'string' ? data.email : '',
+    displayName: typeof data.displayName === 'string' ? data.displayName : '',
+    platformRole: data.platformRole as PlatformAdminRecord['platformRole'],
+    status: data.status as PlatformAdminRecord['status'],
+    createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
+    createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+  };
+}
+
+async function fetchStoredPlatformAdmin(uid: string): Promise<PlatformAdminRecord | null> {
+  const snap = await getNamedFirestore().collection('platformAdmins').doc(uid).get();
+  if (!snap.exists) return null;
+  const data = snap.data();
+  return data ? parseFirestorePlatformAdminDoc(snap.id, data) : null;
+}
+
+async function writeAuditEventToFirestore(event: AuditEventRecord): Promise<void> {
+  await getNamedFirestore()
+    .collection('auditLogs')
+    .doc()
+    .set({
+      ...event,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+}
+
+function buildTenantDeps(): TenantCoreDependencies {
+  const db = getNamedFirestore();
+  return {
+    getPlatformAdmin: fetchStoredPlatformAdmin,
+    getTenantById: fetchStoredTenantRecord,
+    listTenants: async (maxLimit: number) => {
+      const snap = await db.collection('tenants').limit(maxLimit).get();
+      return snap.docs
+        .map((d) => parseFirestoreTenantDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+    runTenantTransaction: async (fn) =>
+      db.runTransaction(async (tx) =>
+        fn({
+          getTenant: async (tenantId: string) => {
+            const snap = await tx.get(db.collection('tenants').doc(tenantId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreTenantDoc(snap.id, data) : null;
+          },
+          setTenant: async (tenant: TenantRecord) => {
+            tx.set(db.collection('tenants').doc(tenant.tenantId), {
+              ...tenant,
+              createdAt: Timestamp.fromDate(new Date(tenant.createdAt)),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          getPlatformAdmin: async (uid: string) => {
+            const snap = await tx.get(db.collection('platformAdmins').doc(uid));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestorePlatformAdminDoc(snap.id, data) : null;
+          },
+          setPlatformAdmin: async (admin: PlatformAdminRecord) => {
+            tx.set(db.collection('platformAdmins').doc(admin.uid), {
+              ...admin,
+              createdAt: Timestamp.fromDate(new Date(admin.createdAt)),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          writeAuditEvent: async (event: AuditEventRecord) => {
+            const auditRef = db.collection('auditLogs').doc();
+            tx.set(auditRef, {
+              ...event,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+        })
+      ),
+  };
 }
 
 function toIsoStringOrNull(value: unknown): string | null {
@@ -286,6 +410,7 @@ function buildAttendanceDeps(): AttendanceCoreDependencies {
   const db = getNamedFirestore();
   return {
     getUserProfile: fetchStoredUserProfile,
+    getTenantById: fetchStoredTenantRecord,
     /**
      * Resolves verified reporting relationships strictly from server-owned `/employees`
      * documents (never client-supplied IDs). Returns `[]` safely when `/employees` has
@@ -474,6 +599,7 @@ export const provisionEmployeeAccount = onCall<Partial<ProvisionEmployeeInput>>(
     try {
       return await executeProvisionEmployeeAccount(callerAuth, request.data, {
         getCallerProfile: fetchStoredUserProfile,
+        getTenantById: fetchStoredTenantRecord,
         createAuthUser: async ({ email, password, displayName, disabled }) => {
           const created = await adminAuth.createUser({
             email,
@@ -501,6 +627,7 @@ export const provisionEmployeeAccount = onCall<Partial<ProvisionEmployeeInput>>(
           });
         },
         generateInitialPassword: generateSecureInitialPassword,
+        onAuditEvent: writeAuditEventToFirestore,
       });
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while provisioning the employee account.');
@@ -518,6 +645,7 @@ export const updateEmployeeAccountStatus = onCall<Partial<UpdateEmployeeAccountS
     try {
       return await executeUpdateEmployeeAccountStatus(callerAuth, request.data, {
         getUserProfile: fetchStoredUserProfile,
+        getTenantById: fetchStoredTenantRecord,
         getAuthUserDisabled: async (uid: string) => {
           const userRecord = await adminAuth.getUser(uid);
           return userRecord.disabled === true;
@@ -534,6 +662,7 @@ export const updateEmployeeAccountStatus = onCall<Partial<UpdateEmployeeAccountS
         revokeRefreshTokens: async (uid: string) => {
           await adminAuth.revokeRefreshTokens(uid);
         },
+        onAuditEvent: writeAuditEventToFirestore,
       });
     } catch (err: unknown) {
       mapAttendanceError(
@@ -639,6 +768,66 @@ export const listAttendanceCorrections = onCall<Partial<ListAttendanceCorrection
         err,
         'An unexpected error occurred while loading attendance correction records.'
       );
+    }
+  }
+);
+
+export const createTenant = onCall<Partial<CreateTenantInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeCreateTenant(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildTenantDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while creating the tenant.');
+    }
+  }
+);
+
+export const updateTenantStatus = onCall<Partial<UpdateTenantStatusInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeUpdateTenantStatus(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildTenantDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while updating tenant status.');
+    }
+  }
+);
+
+export const listTenantsMetadata = onCall<{ limit?: number }>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListTenantsMetadata(
+        extractCallerAuth(request.auth),
+        buildTenantDeps(),
+        request.data?.limit
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while listing tenant metadata.');
+    }
+  }
+);
+
+export const assignPlatformAdmin = onCall<Partial<AssignPlatformAdminInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeAssignPlatformAdmin(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildTenantDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while managing platform administrator.');
     }
   }
 );

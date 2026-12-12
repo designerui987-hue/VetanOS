@@ -1,4 +1,5 @@
 import { RoleCode } from './permissions';
+import type { PlatformRole } from '../tenant/types';
 
 /**
  * Auditability foundation for sensitive VetanOS RBAC actions.
@@ -9,6 +10,10 @@ import { RoleCode } from './permissions';
  */
 
 export type AuditEventType =
+  | 'tenant.created'
+  | 'tenant.status_changed'
+  | 'platform_admin.assigned'
+  | 'platform_admin.status_changed'
   | 'user.provisioned'
   | 'user.role_changed'
   | 'user.status_changed'
@@ -26,13 +31,19 @@ export type AuditEventOutcome = 'SUCCESS' | 'DENIED' | 'FAILED';
 
 export interface AuditEventActor {
   uid: string;
-  role: RoleCode;
+  role: RoleCode | PlatformRole;
   tenantId: string;
   employeeId?: string;
 }
 
 export interface AuditEventTarget {
-  resourceType: 'user' | 'payroll_run' | 'attendance_record' | 'attendance_correction';
+  resourceType:
+    | 'tenant'
+    | 'platform_admin'
+    | 'user'
+    | 'payroll_run'
+    | 'attendance_record'
+    | 'attendance_correction';
   resourceId: string;
   tenantId: string;
   employeeId?: string;

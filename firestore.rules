@@ -221,13 +221,22 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // SERVER-MEDIATED ATTENDANCE & FUTURE BUSINESS COLLECTIONS
-    // Direct client SDK reads and writes to /attendance, /attendanceCorrections,
-    // and /auditLogs are strictly denied. All Live Attendance check-in, check-out,
-    // register queries, correction requests, and correction reviews execute
-    // exclusively through trusted Firebase Cloud Functions (Admin SDK) enforcing
-    // centralized RBAC, tenant/team/self boundaries, transactions, and anti-self-approval.
+    // SERVER-MEDIATED PLATFORM, TENANT, ATTENDANCE & BUSINESS COLLECTIONS
+    // Direct client SDK reads and writes to /platformAdmins, /tenants,
+    // /attendance, /attendanceCorrections, and /auditLogs are strictly denied.
+    // All platform admin operations, tenant lifecycle changes, and Live Attendance
+    // operations execute exclusively through trusted Firebase Cloud Functions
+    // (Admin SDK) enforcing centralized RBAC, platform/tenant boundaries,
+    // transactions, and audit logging.
     // =========================================================================
+    match /platformAdmins/{uid} {
+      allow read, write: if false;
+    }
+
+    match /tenants/{tenantId} {
+      allow read, write: if false;
+    }
+
     match /tenants/{tenantId}/{document=**} {
       allow read, write: if false;
     }

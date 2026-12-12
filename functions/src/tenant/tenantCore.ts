@@ -9,6 +9,7 @@ import {
   PlatformPermission,
   PlatformRole,
   PlatformTargetAuthUser,
+  TenantMetadataDto,
   TenantRecord,
   TenantStatus,
   UpdateTenantStatusInput,
@@ -93,7 +94,7 @@ export interface TenantCoreDependencies {
   listTenants?: (params: {
     limit: number;
     cursor?: string | null;
-  }) => Promise<ListTenantsMetadataResult>;
+  }) => Promise<{ tenants: TenantRecord[]; nextCursor: string | null }>;
   now?: () => Date;
 }
 
@@ -440,6 +441,19 @@ export async function executeUpdateTenantStatus(
   });
 }
 
+export function toTenantMetadataDto(record: TenantRecord): TenantMetadataDto {
+  return {
+    tenantId: record.tenantId,
+    name: record.name,
+    status: record.status,
+    planCode: record.planCode,
+    primaryDomain: record.primaryDomain,
+    statusReason: record.statusReason,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
 /**
  * Lists non-PII tenant metadata with bounded cursor pagination for
  * `PLATFORM_SUPER_ADMIN` or `PLATFORM_SUPPORT`.
@@ -475,7 +489,11 @@ export async function executeListTenantsMetadata(
   if (!deps.listTenants) {
     return { tenants: [], nextCursor: null };
   }
-  return deps.listTenants({ limit, cursor });
+  const result = await deps.listTenants({ limit, cursor });
+  return {
+    tenants: result.tenants.map(toTenantMetadataDto),
+    nextCursor: result.nextCursor,
+  };
 }
 
 /**

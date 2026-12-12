@@ -366,7 +366,17 @@ describe('VetanOS TASK 05.1 — Tenant Foundation & Platform Boundary', () => {
       ['meridian-cloud', 'Meridian Cloud'],
       ['beta-fintech', 'Beta Fintech'],
     ]) {
-      await executeCreateTenant(superAuth, { tenantId: id, name, initialStatus: 'ACTIVE' }, h.tenantDeps);
+      await executeCreateTenant(
+        superAuth,
+        {
+          tenantId: id,
+          name,
+          initialStatus: 'ACTIVE',
+          primaryDomain: `${id}.example.com`,
+          ownerUid: `owner-uid-${id}`,
+        },
+        h.tenantDeps
+      );
     }
 
     // Cursor pagination: pageSize 2 across 5 tenants -> 3 pages in stable tenantId order
@@ -376,6 +386,29 @@ describe('VetanOS TASK 05.1 — Tenant Foundation & Platform Boundary', () => {
       ['alpha-systems', 'beta-fintech']
     );
     assert.equal(p1.nextCursor, 'beta-fintech');
+
+    // Safe DTO projection: only approved metadata fields, zero internal UIDs leaked
+    for (const item of p1.tenants) {
+      assert.deepEqual(Object.keys(item).sort(), [
+        'createdAt',
+        'name',
+        'planCode',
+        'primaryDomain',
+        'status',
+        'statusReason',
+        'tenantId',
+        'updatedAt',
+      ]);
+      assert.equal('ownerUid' in item, false);
+      assert.equal('createdByUid' in item, false);
+      assert.equal('updatedByUid' in item, false);
+    }
+    const serializedPage = JSON.stringify(p1);
+    assert.equal(serializedPage.includes('ownerUid'), false);
+    assert.equal(serializedPage.includes('createdByUid'), false);
+    assert.equal(serializedPage.includes('updatedByUid'), false);
+    assert.equal(serializedPage.includes('owner-uid-'), false);
+    assert.equal(serializedPage.includes('plat-super-1'), false);
 
     const p2 = await executeListTenantsMetadata(supportAuth, h.tenantDeps, {
       pageSize: 2,

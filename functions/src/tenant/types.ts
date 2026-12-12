@@ -51,8 +51,19 @@ export interface ListTenantsMetadataInput {
   cursor?: string | null;
 }
 
+export interface TenantMetadataDto {
+  tenantId: string;
+  name: string;
+  status: TenantStatus;
+  planCode: TenantPlanCode;
+  primaryDomain: string | null;
+  statusReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ListTenantsMetadataResult {
-  tenants: TenantRecord[];
+  tenants: TenantMetadataDto[];
   nextCursor: string | null;
 }
 

@@ -387,7 +387,7 @@ describe('VetanOS TASK 05.1 — Tenant Foundation & Platform Boundary', () => {
     );
     assert.equal(p1.nextCursor, 'beta-fintech');
 
-    // Safe DTO projection: only approved metadata fields, zero internal UIDs leaked
+    // Safe DTO projection: only approved 7 metadata fields, zero internal UIDs or statusReason leaked
     for (const item of p1.tenants) {
       assert.deepEqual(Object.keys(item).sort(), [
         'createdAt',
@@ -395,18 +395,19 @@ describe('VetanOS TASK 05.1 — Tenant Foundation & Platform Boundary', () => {
         'planCode',
         'primaryDomain',
         'status',
-        'statusReason',
         'tenantId',
         'updatedAt',
       ]);
       assert.equal('ownerUid' in item, false);
       assert.equal('createdByUid' in item, false);
       assert.equal('updatedByUid' in item, false);
+      assert.equal('statusReason' in item, false);
     }
     const serializedPage = JSON.stringify(p1);
     assert.equal(serializedPage.includes('ownerUid'), false);
     assert.equal(serializedPage.includes('createdByUid'), false);
     assert.equal(serializedPage.includes('updatedByUid'), false);
+    assert.equal(serializedPage.includes('statusReason'), false);
     assert.equal(serializedPage.includes('owner-uid-'), false);
     assert.equal(serializedPage.includes('plat-super-1'), false);
 

@@ -448,7 +448,6 @@ export function toTenantMetadataDto(record: TenantRecord): TenantMetadataDto {
     status: record.status,
     planCode: record.planCode,
     primaryDomain: record.primaryDomain,
-    statusReason: record.statusReason,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };

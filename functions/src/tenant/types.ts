@@ -57,7 +57,6 @@ export interface TenantMetadataDto {
   status: TenantStatus;
   planCode: TenantPlanCode;
   primaryDomain: string | null;
-  statusReason: string | null;
   createdAt: string;
   updatedAt: string;
 }

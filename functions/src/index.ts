@@ -56,6 +56,21 @@ import type {
   TenantRecord,
   UpdateTenantStatusInput,
 } from './tenant/types';
+import {
+  EmployeeCoreDependencies,
+  executeCreateEmployee,
+  executeListEmployees,
+  executeUpdateEmployee,
+  formatEmployeeIdFromSequence,
+} from './employee/employeeCore';
+import {
+  CreateEmployeeInput,
+  DEFAULT_EMPLOYEE_ID_CONFIG,
+  EmployeeIdConfig,
+  EmployeeMasterRecord,
+  ListEmployeesInput,
+  UpdateEmployeeInput,
+} from './employee/types';
 
 /**
  * Exposed Firebase Cloud Functions v2 callables:
@@ -171,6 +186,174 @@ async function writeAuditEventToFirestore(event: AuditEventRecord): Promise<void
       ...event,
       createdAt: FieldValue.serverTimestamp(),
     });
+}
+
+function parseFirestoreEmployeeDoc(
+  docId: string,
+  data: Record<string, unknown>
+): EmployeeMasterRecord {
+  return {
+    id: typeof data.id === 'string' ? data.id : docId,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    firstName: typeof data.firstName === 'string' ? data.firstName : '',
+    lastName: typeof data.lastName === 'string' ? data.lastName : '',
+    displayName: typeof data.displayName === 'string' ? data.displayName : '',
+    workEmail: typeof data.workEmail === 'string' ? data.workEmail : '',
+    department: typeof data.department === 'string' ? data.department : '',
+    designation: typeof data.designation === 'string' ? data.designation : '',
+    managerId: typeof data.managerId === 'string' ? data.managerId : null,
+    joiningDate: typeof data.joiningDate === 'string' ? data.joiningDate : '',
+    employmentType: (data.employmentType as EmployeeMasterRecord['employmentType']) ?? 'FULL_TIME',
+    employmentStatus:
+      (data.employmentStatus as EmployeeMasterRecord['employmentStatus']) ?? 'ONBOARDING',
+    workLocation: typeof data.workLocation === 'string' ? data.workLocation : '',
+    userUid: typeof data.userUid === 'string' ? data.userUid : null,
+    createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
+    createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+  };
+}
+
+function buildEmployeeDeps(): EmployeeCoreDependencies {
+  const db = getNamedFirestore();
+  return {
+    getUserProfile: fetchStoredUserProfile,
+    getTenantById: fetchStoredTenantRecord,
+    getDirectReportEmployeeIds: async (tenantId: string, managerEmployeeId: string) => {
+      const q: Query = db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .where('managerId', '==', managerEmployeeId);
+      const docs = await fetchAllMatchingDocs(q, 500);
+      const uniqueIds = new Set<string>();
+      for (const d of docs) {
+        const empId = d.get('employeeId');
+        const resolved = typeof empId === 'string' && empId.trim() ? empId.trim() : d.id;
+        if (resolved) uniqueIds.add(resolved);
+      }
+      return Array.from(uniqueIds).sort((a, b) => a.localeCompare(b));
+    },
+    runEmployeeTransaction: async (fn) =>
+      db.runTransaction(async (tx) =>
+        fn({
+          getEmployee: async (docId: string) => {
+            const snap = await tx.get(db.collection('employees').doc(docId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreEmployeeDoc(snap.id, data) : null;
+          },
+          setEmployee: async (record: EmployeeMasterRecord) => {
+            tx.set(db.collection('employees').doc(record.id), {
+              ...record,
+              createdAt: Timestamp.fromDate(new Date(record.createdAt)),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          claimEmployeeIdentifier: async ({ identifierId, tenantId, employeeId }) => {
+            const ref = db.collection('employeeIdentifiers').doc(identifierId);
+            const snap = await tx.get(ref);
+            if (snap.exists) {
+              throw new ProvisioningError(
+                'already-exists',
+                `Employee ID "${employeeId}" already exists in your organization.`
+              );
+            }
+            tx.create(ref, {
+              tenantId,
+              employeeId,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+          getEmployeeByWorkEmail: async (tenantId: string, workEmail: string) => {
+            const q = db
+              .collection('employees')
+              .where('tenantId', '==', tenantId)
+              .where('workEmail', '==', workEmail)
+              .limit(1);
+            const snap = await tx.get(q);
+            if (snap.empty) return null;
+            const d = snap.docs[0];
+            return parseFirestoreEmployeeDoc(d.id, d.data());
+          },
+          allocateNextEmployeeSequence: async (tenantId: string) => {
+            const tenantRef = db.collection('tenants').doc(tenantId);
+            const tenantSnap = await tx.get(tenantRef);
+            const rawCfg = tenantSnap.get('employeeIdConfig') as
+              | Partial<EmployeeIdConfig>
+              | undefined;
+            const cfg: EmployeeIdConfig = {
+              prefix:
+                typeof rawCfg?.prefix === 'string' && rawCfg.prefix.trim()
+                  ? rawCfg.prefix.trim().toUpperCase()
+                  : DEFAULT_EMPLOYEE_ID_CONFIG.prefix,
+              nextSequence:
+                typeof rawCfg?.nextSequence === 'number' && Number.isFinite(rawCfg.nextSequence)
+                  ? Math.max(1, Math.floor(rawCfg.nextSequence))
+                  : DEFAULT_EMPLOYEE_ID_CONFIG.nextSequence,
+              zeroPad:
+                typeof rawCfg?.zeroPad === 'number' && Number.isFinite(rawCfg.zeroPad)
+                  ? Math.max(1, Math.min(8, Math.floor(rawCfg.zeroPad)))
+                  : DEFAULT_EMPLOYEE_ID_CONFIG.zeroPad,
+            };
+            const employeeId = formatEmployeeIdFromSequence(cfg, cfg.nextSequence);
+            tx.update(tenantRef, {
+              employeeIdConfig: {
+                ...cfg,
+                nextSequence: cfg.nextSequence + 1,
+              },
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            return { employeeId, config: cfg };
+          },
+          writeAuditEvent: async (event: AuditEventRecord) => {
+            const auditRef = db.collection('auditLogs').doc();
+            tx.set(auditRef, {
+              ...event,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+        })
+      ),
+    queryEmployees: async ({
+      tenantId,
+      employeeIds,
+      department,
+      employmentStatus,
+      limit: maxLimit,
+      cursor,
+    }) => {
+      let q: Query = db.collection('employees').where('tenantId', '==', tenantId);
+      if (employeeIds && employeeIds.length === 1) {
+        q = q.where('employeeId', '==', employeeIds[0]);
+      }
+      const docs = await fetchAllMatchingDocs(q);
+      const allowedSet = employeeIds ? new Set(employeeIds) : null;
+
+      const employees = docs
+        .map((d) => parseFirestoreEmployeeDoc(d.id, d.data()))
+        .filter((e) => {
+          if (e.tenantId !== tenantId) return false;
+          if (allowedSet && !allowedSet.has(e.employeeId)) return false;
+          if (department && e.department !== department) return false;
+          if (employmentStatus && e.employmentStatus !== employmentStatus) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const nameCmp = a.displayName.localeCompare(b.displayName);
+          return nameCmp !== 0 ? nameCmp : a.employeeId.localeCompare(b.employeeId);
+        });
+
+      const { items: page, nextCursor } = paginateSortedByCursor(
+        employees,
+        (e) => e.employeeId,
+        maxLimit,
+        cursor
+      );
+      return { employees: page, nextCursor };
+    },
+  };
 }
 
 function buildTenantDeps(): TenantCoreDependencies {
@@ -867,6 +1050,51 @@ export const assignPlatformAdmin = onCall<Partial<AssignPlatformAdminInput>>(
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while managing platform administrator.');
+    }
+  }
+);
+
+export const createEmployee = onCall<Partial<CreateEmployeeInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeCreateEmployee(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildEmployeeDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while creating employee record.');
+    }
+  }
+);
+
+export const updateEmployee = onCall<Partial<UpdateEmployeeInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeUpdateEmployee(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildEmployeeDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while updating employee record.');
+    }
+  }
+);
+
+export const listEmployees = onCall<Partial<ListEmployeesInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListEmployees(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildEmployeeDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while listing employee records.');
     }
   }
 );

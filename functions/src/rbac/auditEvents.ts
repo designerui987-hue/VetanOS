@@ -14,6 +14,8 @@ export type AuditEventType =
   | 'tenant.status_changed'
   | 'platform_admin.assigned'
   | 'platform_admin.status_changed'
+  | 'employee.created'
+  | 'employee.updated'
   | 'user.provisioned'
   | 'user.role_changed'
   | 'user.status_changed'
@@ -40,6 +42,7 @@ export interface AuditEventTarget {
   resourceType:
     | 'tenant'
     | 'platform_admin'
+    | 'employee'
     | 'user'
     | 'payroll_run'
     | 'attendance_record'

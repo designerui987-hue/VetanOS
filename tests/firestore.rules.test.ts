@@ -1079,4 +1079,24 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
     assert.equal(collectedUids.includes('uid-emu-bad-1'), false);
     assert.equal(collectedUids.includes('uid-emu-bad-2'), false);
   });
+
+  it('16. Denies direct client reads/writes on /employeeIdentifiers', async () => {
+    const superDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    for (const db of [superDb, unauthDb]) {
+      await assertFails(db.collection('employeeIdentifiers').doc('meridian-cloud__emp-1').get());
+      await assertFails(
+        db.collection('employeeIdentifiers').doc('meridian-cloud__emp-999').set({
+          tenantId: 'meridian-cloud',
+          employeeId: 'emp-999',
+        })
+      );
+    }
+  });
 });

@@ -9,6 +9,7 @@ import {
   Mail,
   Pencil,
   RefreshCw,
+  ScrollText,
   Search,
   ShieldCheck,
   UserCheck,
@@ -44,6 +45,7 @@ import { WorkspaceModule } from '../../state/useHrmsStore';
 import { AccountSecurityPanel } from '../AccountSecurityPanel';
 import { HrAccountManagementPanel } from '../HrAccountManagementPanel';
 import { EmptyState, PageHeader, SlideOverDrawer, StatusLabel } from '../ui';
+import { LiveAuditLogsView } from './LiveAuditLogsView';
 import { InvitationManagementPanel } from './InvitationManagementPanel';
 
 interface LivePeopleViewProps {
@@ -51,7 +53,7 @@ interface LivePeopleViewProps {
   onNavigate?: (module: WorkspaceModule) => void;
 }
 
-type LivePeopleTab = 'directory' | 'provision' | 'invitations' | 'security';
+type LivePeopleTab = 'directory' | 'provision' | 'invitations' | 'auditLogs' | 'security';
 
 function accessStatusMeta(status: UserAccountStatus) {
   if (status === 'ACTIVE') return { tone: 'ok' as const, label: 'ACTIVE' };
@@ -70,6 +72,9 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
     rbac.can('administration.provision_users', { tenantId: userProfile.tenantId }) &&
     rbac.can('administration.assign_roles', { tenantId: userProfile.tenantId }) &&
     assignableRoles.length > 0;
+  const canViewAuditLogs = rbac.can('administration.view_audit_logs', {
+    tenantId: userProfile.tenantId,
+  });
 
   const [activeTab, setActiveTab] = useState<LivePeopleTab>('directory');
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -441,6 +446,21 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
           </button>
         )}
 
+        {canViewAuditLogs && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('auditLogs')}
+            className={`h-[40px] px-4 text-[13.5px] font-medium inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+              effectiveTab === 'auditLogs'
+                ? 'border-[#2b8bf2] text-[#14161c]'
+                : 'border-transparent text-[#7b7f8a] hover:text-[#14161c]'
+            }`}
+          >
+            <ScrollText className="w-4 h-4" />
+            <span>Audit Logs</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setActiveTab('security')}
@@ -463,6 +483,11 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
       {/* Tab 1b: Employee Invitations & Activation Lifecycle */}
       {effectiveTab === 'invitations' && canProvisionAccounts && (
         <InvitationManagementPanel callerProfile={userProfile} />
+      )}
+
+      {/* Tab 1c: Tenant Audit Log Viewer */}
+      {effectiveTab === 'auditLogs' && canViewAuditLogs && (
+        <LiveAuditLogsView callerProfile={userProfile} />
       )}
 
       {/* Tab 2: Account Security */}

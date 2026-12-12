@@ -107,6 +107,12 @@ describe('VetanOS TASK 04.2 — Dashboard & People Foundation', () => {
         canViewOrgPayrollMetrics: boolean;
       }
     > = {
+      TENANT_OWNER: {
+        scope: 'organization',
+        canViewTenantAccounts: true,
+        canProvisionAccounts: true,
+        canViewOrgPayrollMetrics: true,
+      },
       SUPER_ADMIN: {
         scope: 'organization',
         canViewTenantAccounts: true,
@@ -123,6 +129,12 @@ describe('VetanOS TASK 04.2 — Dashboard & People Foundation', () => {
         scope: 'organization',
         canViewTenantAccounts: true,
         canProvisionAccounts: true,
+        canViewOrgPayrollMetrics: false,
+      },
+      HR_EXECUTIVE: {
+        scope: 'organization',
+        canViewTenantAccounts: true,
+        canProvisionAccounts: false,
         canViewOrgPayrollMetrics: false,
       },
       MANAGER: {

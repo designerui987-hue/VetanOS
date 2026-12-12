@@ -287,7 +287,11 @@ export function authorizeAction(
   } else if (context.scope === 'team') {
     const hasOrgScope =
       roleHasPermission(actor.role, 'people.view_all') &&
-      (actor.role === 'SUPER_ADMIN' || actor.role === 'TENANT_ADMIN' || actor.role === 'HR_ADMIN');
+      (actor.role === 'TENANT_OWNER' ||
+        actor.role === 'SUPER_ADMIN' ||
+        actor.role === 'TENANT_ADMIN' ||
+        actor.role === 'HR_ADMIN' ||
+        actor.role === 'HR_EXECUTIVE');
 
     if (
       context.targetEmployeeId !== undefined &&

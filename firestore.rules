@@ -40,9 +40,11 @@ service cloud.firestore {
 
     function isValidRole(role) {
       return role in [
+        'TENANT_OWNER',
         'SUPER_ADMIN',
         'TENANT_ADMIN',
         'HR_ADMIN',
+        'HR_EXECUTIVE',
         'MANAGER',
         'PAYROLL_ADMIN',
         'PAYROLL_REVIEWER',
@@ -80,24 +82,37 @@ service cloud.firestore {
     // Cross-tenant access is always rejected.
     function isTenantHrOrAdmin(tenantId) {
       return isSameTenant(tenantId)
-        && callerProfile().role in ['SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'];
+        && callerProfile().role in ['TENANT_OWNER', 'SUPER_ADMIN', 'TENANT_ADMIN', 'HR_ADMIN'];
     }
 
     // Strict role assignment hierarchy:
-    // - SUPER_ADMIN: may assign/manage any supported role within its own tenant.
-    // - TENANT_ADMIN: may assign/manage HR_ADMIN, MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
-    // - HR_ADMIN: may assign/manage MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
-    // - All other roles: cannot provision or manage accounts.
+    // - TENANT_OWNER: may assign/manage any supported tenant role within its own tenant.
+    // - SUPER_ADMIN: may assign/manage all tenant roles except TENANT_OWNER.
+    // - TENANT_ADMIN: may assign/manage HR_ADMIN, HR_EXECUTIVE, MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
+    // - HR_ADMIN: may assign/manage HR_EXECUTIVE, MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER, EMPLOYEE.
+    // - All other roles (including HR_EXECUTIVE): cannot provision or manage accounts.
     function canAssignRole(callerRole, targetRole) {
-      return (callerRole == 'SUPER_ADMIN' && isValidRole(targetRole))
+      return (callerRole == 'TENANT_OWNER' && isValidRole(targetRole))
+        || (callerRole == 'SUPER_ADMIN' && targetRole in [
+          'SUPER_ADMIN',
+          'TENANT_ADMIN',
+          'HR_ADMIN',
+          'HR_EXECUTIVE',
+          'MANAGER',
+          'PAYROLL_ADMIN',
+          'PAYROLL_REVIEWER',
+          'EMPLOYEE'
+        ])
         || (callerRole == 'TENANT_ADMIN' && targetRole in [
           'HR_ADMIN',
+          'HR_EXECUTIVE',
           'MANAGER',
           'PAYROLL_ADMIN',
           'PAYROLL_REVIEWER',
           'EMPLOYEE'
         ])
         || (callerRole == 'HR_ADMIN' && targetRole in [
+          'HR_EXECUTIVE',
           'MANAGER',
           'PAYROLL_ADMIN',
           'PAYROLL_REVIEWER',

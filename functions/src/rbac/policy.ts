@@ -17,6 +17,8 @@ import { ALL_PERMISSIONS, Permission, RoleCode } from './permissions';
  * - EMPLOYEE is strictly self-service (`*.view_own`, clock in/out, own leave/regularization).
  */
 export const ROLE_PERMISSION_MATRIX: Readonly<Record<RoleCode, readonly Permission[]>> = {
+  TENANT_OWNER: [...ALL_PERMISSIONS],
+
   SUPER_ADMIN: [...ALL_PERMISSIONS],
 
   TENANT_ADMIN: [
@@ -91,6 +93,31 @@ export const ROLE_PERMISSION_MATRIX: Readonly<Record<RoleCode, readonly Permissi
     'administration.provision_users',
     'administration.update_user_status',
     'administration.assign_roles',
+  ],
+
+  HR_EXECUTIVE: [
+    'dashboard.view',
+    'dashboard.view_organization',
+    'people.view_own',
+    'people.view_directory',
+    'people.view_all',
+    'people.create',
+    'people.update',
+    'attendance.view_own',
+    'attendance.view_all',
+    'attendance.check_in',
+    'attendance.check_out',
+    'attendance.request_regularization',
+    'attendance.review_regularization',
+    'leave.view_own',
+    'leave.view_all',
+    'leave.apply',
+    'leave.cancel_own',
+    'leave.approve',
+    'leave.reject',
+    'payroll.view_own',
+    'compensation.view_own',
+    'administration.view_users',
   ],
 
   MANAGER: [
@@ -189,17 +216,30 @@ export const ROLE_PERMISSION_MATRIX: Readonly<Record<RoleCode, readonly Permissi
  * - All other roles: cannot assign roles or manage employee accounts.
  */
 export const ASSIGNABLE_ROLES_BY_CALLER: Readonly<Record<RoleCode, readonly RoleCode[]>> = {
-  SUPER_ADMIN: [
+  TENANT_OWNER: [
+    'TENANT_OWNER',
     'SUPER_ADMIN',
     'TENANT_ADMIN',
     'HR_ADMIN',
+    'HR_EXECUTIVE',
     'MANAGER',
     'PAYROLL_ADMIN',
     'PAYROLL_REVIEWER',
     'EMPLOYEE',
   ],
-  TENANT_ADMIN: ['HR_ADMIN', 'MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
-  HR_ADMIN: ['MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
+  SUPER_ADMIN: [
+    'SUPER_ADMIN',
+    'TENANT_ADMIN',
+    'HR_ADMIN',
+    'HR_EXECUTIVE',
+    'MANAGER',
+    'PAYROLL_ADMIN',
+    'PAYROLL_REVIEWER',
+    'EMPLOYEE',
+  ],
+  TENANT_ADMIN: ['HR_ADMIN', 'HR_EXECUTIVE', 'MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
+  HR_ADMIN: ['HR_EXECUTIVE', 'MANAGER', 'PAYROLL_ADMIN', 'PAYROLL_REVIEWER', 'EMPLOYEE'],
+  HR_EXECUTIVE: [],
   MANAGER: [],
   PAYROLL_ADMIN: [],
   PAYROLL_REVIEWER: [],
@@ -207,9 +247,11 @@ export const ASSIGNABLE_ROLES_BY_CALLER: Readonly<Record<RoleCode, readonly Role
 };
 
 const ROLE_PERMISSION_SETS: Readonly<Record<RoleCode, ReadonlySet<Permission>>> = {
+  TENANT_OWNER: new Set(ROLE_PERMISSION_MATRIX.TENANT_OWNER),
   SUPER_ADMIN: new Set(ROLE_PERMISSION_MATRIX.SUPER_ADMIN),
   TENANT_ADMIN: new Set(ROLE_PERMISSION_MATRIX.TENANT_ADMIN),
   HR_ADMIN: new Set(ROLE_PERMISSION_MATRIX.HR_ADMIN),
+  HR_EXECUTIVE: new Set(ROLE_PERMISSION_MATRIX.HR_EXECUTIVE),
   MANAGER: new Set(ROLE_PERMISSION_MATRIX.MANAGER),
   PAYROLL_ADMIN: new Set(ROLE_PERMISSION_MATRIX.PAYROLL_ADMIN),
   PAYROLL_REVIEWER: new Set(ROLE_PERMISSION_MATRIX.PAYROLL_REVIEWER),

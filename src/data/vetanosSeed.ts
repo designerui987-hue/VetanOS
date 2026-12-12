@@ -1,3 +1,4 @@
+import type { RoleCode } from '../rbac';
 import {
   addDaysIsoIst,
   currentMonthLabelIst,
@@ -5,16 +6,8 @@ import {
   todayIsoIst,
 } from '../utils/istDate';
 
+export type { RoleCode };
 export type TenantId = 'meridian-cloud' | 'apex-fintech' | (string & {});
-
-export type RoleCode =
-  | 'SUPER_ADMIN'
-  | 'TENANT_ADMIN'
-  | 'HR_ADMIN'
-  | 'PAYROLL_ADMIN'
-  | 'PAYROLL_REVIEWER'
-  | 'MANAGER'
-  | 'EMPLOYEE';
 
 export type TaxRegime = 'NEW' | 'OLD';
 export type EmployeeStatus = 'ACTIVE' | 'PROBATION' | 'ON_LEAVE';

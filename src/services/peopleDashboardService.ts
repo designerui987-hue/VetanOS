@@ -18,7 +18,10 @@ import {
 } from '../rbac';
 import { isInReportingSubtree } from '../state/hrmsDomain';
 import {
+  ListTenantUserProfilesOptions,
+  TenantUserProfilesPageResult,
   UserProfile,
+  UserProfilePageCursor,
   listTenantUserProfiles,
 } from './userProfileService';
 
@@ -65,6 +68,8 @@ export interface LivePeopleFilterInput {
 export interface LiveTenantProfilesLoadResult {
   status: 'loaded' | 'restricted' | 'error';
   profiles: UserProfile[];
+  nextCursor?: UserProfilePageCursor | null;
+  hasMore?: boolean;
   error: string | null;
 }
 
@@ -407,30 +412,44 @@ export function validateLiveProfileEditRequest(
  */
 export async function loadLiveTenantProfilesForPrincipal(
   principal: TrustedAuthPrincipal | null | undefined,
-  fetcher: (tenantId: string) => Promise<UserProfile[]> = listTenantUserProfiles
+  fetcher: (
+    tenantId: string,
+    options?: ListTenantUserProfilesOptions
+  ) => Promise<UserProfile[] | TenantUserProfilesPageResult> = listTenantUserProfiles,
+  options?: ListTenantUserProfilesOptions
 ): Promise<LiveTenantProfilesLoadResult> {
   const scope = resolveLivePeopleScope(principal);
   if (scope !== 'tenant_accounts' || !principal) {
     return {
       status: 'restricted',
       profiles: [],
+      nextCursor: null,
+      hasMore: false,
       error: null,
     };
   }
 
   try {
-    const raw = await fetcher(principal.tenantId);
+    const rawResult = await fetcher(principal.tenantId, options);
+    const rawProfiles = Array.isArray(rawResult) ? rawResult : rawResult.profiles;
+    const nextCursor = Array.isArray(rawResult) ? null : rawResult.nextCursor;
+    const hasMore = Array.isArray(rawResult) ? false : rawResult.hasMore;
+
     // Enforce strict tenant isolation defensively even on returned items
-    const tenantOnly = raw.filter((p) => p.tenantId === principal.tenantId);
+    const tenantOnly = rawProfiles.filter((p) => p.tenantId === principal.tenantId);
     return {
       status: 'loaded',
       profiles: tenantOnly,
+      nextCursor,
+      hasMore,
       error: null,
     };
   } catch (err) {
     return {
       status: 'error',
       profiles: [],
+      nextCursor: null,
+      hasMore: false,
       error:
         err instanceof Error && err.message
           ? err.message

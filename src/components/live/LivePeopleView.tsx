@@ -35,6 +35,7 @@ import {
   ROLE_LABELS,
   UserAccountStatus,
   UserProfile,
+  UserProfilePageCursor,
   updateOwnDisplayName,
   updateTenantUserProfile,
 } from '../../services/userProfileService';
@@ -70,6 +71,9 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
 
   const [activeTab, setActiveTab] = useState<LivePeopleTab>('directory');
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [nextCursor, setNextCursor] = useState<UserProfilePageCursor | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(liveScope === 'tenant_accounts');
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -105,6 +109,8 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
   const loadDirectory = useCallback(async () => {
     if (!rbac.principal || liveScope !== 'tenant_accounts') {
       setProfiles([]);
+      setNextCursor(null);
+      setHasMore(false);
       setLoadError(null);
       setLoading(false);
       return;
@@ -112,19 +118,45 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
 
     setLoading(true);
     setLoadError(null);
-    const result = await loadLiveTenantProfilesForPrincipal(rbac.principal);
+    const result = await loadLiveTenantProfilesForPrincipal(rbac.principal, undefined, {
+      pageSize: 30,
+    });
     if (result.status === 'error') {
       setProfiles([]);
+      setNextCursor(null);
+      setHasMore(false);
       setLoadError(
         result.error ||
           'Unable to load tenant user accounts from Firestore. Confirm Firestore rules are published.'
       );
     } else {
       setProfiles(result.profiles);
+      setNextCursor(result.nextCursor ?? null);
+      setHasMore(Boolean(result.hasMore));
       setLoadError(null);
     }
     setLoading(false);
   }, [liveScope, rbac.principal]);
+
+  const handleLoadMore = async () => {
+    if (!rbac.principal || !nextCursor || loadingMore || liveScope !== 'tenant_accounts') return;
+    setLoadingMore(true);
+    const result = await loadLiveTenantProfilesForPrincipal(rbac.principal, undefined, {
+      pageSize: 30,
+      cursor: nextCursor,
+    });
+    if (result.status === 'error') {
+      setLoadError(result.error || 'Unable to load additional tenant user accounts.');
+    } else {
+      setProfiles((prev) => {
+        const seen = new Set(prev.map((p) => p.uid));
+        return [...prev, ...result.profiles.filter((p) => !seen.has(p.uid))];
+      });
+      setNextCursor(result.nextCursor ?? null);
+      setHasMore(Boolean(result.hasMore));
+    }
+    setLoadingMore(false);
+  };
 
   useEffect(() => {
     void loadDirectory();
@@ -626,6 +658,20 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
                   </tbody>
                 </table>
               </div>
+
+              {hasMore && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => void handleLoadMore()}
+                    className="h-[38px] px-4 border border-[#e6e7ea] hover:border-[#14161c] disabled:opacity-50 bg-white text-[13px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer transition-colors"
+                  >
+                    {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Load More Accounts</span>
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>

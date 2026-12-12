@@ -13,20 +13,89 @@ export enum OperationType {
   WRITE = 'write',
 }
 
+export type FirestoreErrorCategory =
+  | 'permission'
+  | 'not_found'
+  | 'network'
+  | 'validation'
+  | 'auth'
+  | 'conflict'
+  | 'internal';
+
 export interface FirestoreErrorInfo {
-  error: string;
   operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
+  code: string;
+  category: FirestoreErrorCategory;
+  message: string;
+}
+
+const SAFE_ERROR_CODES = new Set([
+  'permission-denied',
+  'unauthenticated',
+  'not-found',
+  'already-exists',
+  'failed-precondition',
+  'invalid-argument',
+  'unavailable',
+  'deadline-exceeded',
+  'resource-exhausted',
+  'aborted',
+  'cancelled',
+]);
+
+export function sanitizeFirestoreError(
+  error: unknown,
+  operationType: OperationType
+): FirestoreErrorInfo {
+  const rawCode =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code)
+          .replace(/^firestore\//, '')
+          .trim()
+      : '';
+  const code = SAFE_ERROR_CODES.has(rawCode) ? rawCode : 'unknown';
+
+  let category: FirestoreErrorCategory = 'internal';
+  let message = `Unable to complete Firestore ${operationType} operation. Please try again.`;
+
+  switch (code) {
+    case 'permission-denied':
+      category = 'permission';
+      message = 'You do not have permission to access this Firestore resource.';
+      break;
+    case 'unauthenticated':
+      category = 'auth';
+      message = 'Authentication is required to access this resource. Please sign in again.';
+      break;
+    case 'not-found':
+      category = 'not_found';
+      message = 'The requested record was not found.';
+      break;
+    case 'already-exists':
+    case 'aborted':
+      category = 'conflict';
+      message = 'The operation conflicted with an existing or concurrent update. Please retry.';
+      break;
+    case 'invalid-argument':
+    case 'failed-precondition':
+      category = 'validation';
+      message = 'The Firestore request did not satisfy required preconditions.';
+      break;
+    case 'unavailable':
+    case 'deadline-exceeded':
+    case 'cancelled':
+      category = 'network';
+      message = 'Firestore is temporarily unavailable. Please check your connection and retry.';
+      break;
+    default:
+      break;
+  }
+
+  return {
+    operationType,
+    code,
+    category,
+    message,
   };
 }
 
@@ -68,28 +137,11 @@ export function getFirebaseFunctions(): Functions {
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  _path?: string | null
 ): never {
-  const currentUser = cachedAuth?.currentUser ?? null;
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: currentUser?.uid,
-      email: currentUser?.email,
-      emailVerified: currentUser?.emailVerified,
-      isAnonymous: currentUser?.isAnonymous,
-      tenantId: currentUser?.tenantId,
-      providerInfo:
-        currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) ?? [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const sanitized = sanitizeFirestoreError(error, operationType);
+  console.error('Firestore Error:', JSON.stringify(sanitized));
+  throw new Error(sanitized.message);
 }
 
 /**

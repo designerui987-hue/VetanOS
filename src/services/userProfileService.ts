@@ -1,11 +1,15 @@
 import {
+  QueryConstraint,
   collection,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
+  startAfter,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -275,27 +279,105 @@ export async function fetchUserProfile(
   }
 }
 
+export interface UserProfilePageCursor {
+  displayName: string;
+  uid: string;
+}
+
+export interface ListTenantUserProfilesOptions {
+  pageSize?: number;
+  cursor?: UserProfilePageCursor | null;
+}
+
+export interface TenantUserProfilesPageResult {
+  profiles: UserProfile[];
+  nextCursor: UserProfilePageCursor | null;
+  hasMore: boolean;
+}
+
+const DEFAULT_USER_PROFILE_PAGE_SIZE = 30;
+const MAX_USER_PROFILE_PAGE_SIZE = 100;
+
+export function normalizeUserProfilePageSize(rawPageSize?: number): number {
+  const floored =
+    typeof rawPageSize === 'number' ? Math.floor(rawPageSize) : DEFAULT_USER_PROFILE_PAGE_SIZE;
+  return Math.max(
+    1,
+    Math.min(
+      MAX_USER_PROFILE_PAGE_SIZE,
+      Number.isFinite(floored) ? floored : DEFAULT_USER_PROFILE_PAGE_SIZE
+    )
+  );
+}
+
 /**
- * Lists provisioned user profiles strictly scoped to the caller's tenant.
+ * Validates and slices `limit(pageSize + 1)` Firestore user documents into a
+ * deterministic, tenant-isolated cursor page ordered alphabetically by `displayName`,
+ * then `uid`.
+ */
+export function buildTenantUserProfilePage(
+  docs: ReadonlyArray<{ id: string; data: Record<string, unknown> | undefined }>,
+  tenantId: string,
+  pageSize: number
+): TenantUserProfilesPageResult {
+  const validProfiles: UserProfile[] = [];
+  for (const d of docs) {
+    const parsed = validateAndResolveUserProfile(d.id, d.data ?? null);
+    if (parsed.profile && parsed.profile.tenantId === tenantId) {
+      validProfiles.push(parsed.profile);
+    }
+  }
+
+  const hasMore = docs.length > pageSize;
+  const page = validProfiles.slice(0, pageSize);
+  const last = page.length > 0 ? page[page.length - 1] : null;
+  const nextCursor: UserProfilePageCursor | null =
+    hasMore && last ? { displayName: last.displayName, uid: last.uid } : null;
+
+  return {
+    profiles: page,
+    nextCursor,
+    hasMore: nextCursor !== null,
+  };
+}
+
+/**
+ * Lists provisioned user profiles strictly scoped to the caller's tenant using
+ * cursor pagination ordered alphabetically by `displayName` with `documentId()` tie-breaker.
  * Permitted only for ACTIVE SUPER_ADMIN, TENANT_ADMIN, and HR_ADMIN via firestore.rules.
  */
-export async function listTenantUserProfiles(tenantId: string): Promise<UserProfile[]> {
+export async function listTenantUserProfiles(
+  tenantId: string,
+  options?: ListTenantUserProfilesOptions
+): Promise<TenantUserProfilesPageResult> {
+  const cleanTenantId = typeof tenantId === 'string' ? tenantId.trim() : '';
+  if (!cleanTenantId || !VALID_ID_PATTERN.test(cleanTenantId)) {
+    throw new Error('A valid tenantId is required to list tenant user profiles.');
+  }
+
+  const pageSize = normalizeUserProfilePageSize(options?.pageSize);
   const path = 'users';
   try {
-    const q = query(
-      collection(getFirebaseDb(), 'users'),
-      where('tenantId', '==', tenantId),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    const profiles: UserProfile[] = [];
-    for (const d of snap.docs) {
-      const parsed = validateAndResolveUserProfile(d.id, d.data() as Record<string, unknown>);
-      if (parsed.profile) {
-        profiles.push(parsed.profile);
-      }
+    const constraints: QueryConstraint[] = [
+      where('tenantId', '==', cleanTenantId),
+      orderBy('displayName', 'asc'),
+      orderBy(documentId(), 'asc'),
+    ];
+    if (options?.cursor) {
+      constraints.push(startAfter(options.cursor.displayName, options.cursor.uid));
     }
-    return profiles.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    constraints.push(limit(pageSize + 1));
+
+    const q = query(collection(getFirebaseDb(), 'users'), ...constraints);
+    const snap = await getDocs(q);
+    return buildTenantUserProfilePage(
+      snap.docs.map((d) => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      })),
+      cleanTenantId,
+      pageSize
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

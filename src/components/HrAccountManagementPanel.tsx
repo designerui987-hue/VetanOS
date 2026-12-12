@@ -32,6 +32,7 @@ import {
   ROLE_LABELS,
   UserAccountStatus,
   UserProfile,
+  UserProfilePageCursor,
   listTenantUserProfiles,
 } from '../services/userProfileService';
 
@@ -45,6 +46,9 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
   const assignableRoles = getAssignableRoles(callerProfile.role);
 
   const [accounts, setAccounts] = useState<UserProfile[]>([]);
+  const [nextCursor, setNextCursor] = useState<UserProfilePageCursor | null>(null);
+  const [hasMoreAccounts, setHasMoreAccounts] = useState(false);
+  const [loadingMoreAccounts, setLoadingMoreAccounts] = useState(false);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
@@ -86,9 +90,13 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
     setLoadingAccounts(true);
     setListError(null);
     try {
-      const items = await listTenantUserProfiles(callerProfile.tenantId);
-      setAccounts(items);
+      const page = await listTenantUserProfiles(callerProfile.tenantId, { pageSize: 30 });
+      setAccounts(page.profiles);
+      setNextCursor(page.nextCursor);
+      setHasMoreAccounts(page.hasMore);
     } catch {
+      setNextCursor(null);
+      setHasMoreAccounts(false);
       setListError(
         'Unable to load tenant accounts from Firestore. Confirm Firestore rules are published for this database.'
       );
@@ -96,6 +104,27 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
       setLoadingAccounts(false);
     }
   }, [callerProfile.tenantId, canViewUsers]);
+
+  const handleLoadMoreAccounts = async () => {
+    if (!nextCursor || loadingMoreAccounts || !canViewUsers) return;
+    setLoadingMoreAccounts(true);
+    try {
+      const page = await listTenantUserProfiles(callerProfile.tenantId, {
+        pageSize: 30,
+        cursor: nextCursor,
+      });
+      setAccounts((prev) => {
+        const seen = new Set(prev.map((a) => a.uid));
+        return [...prev, ...page.profiles.filter((a) => !seen.has(a.uid))];
+      });
+      setNextCursor(page.nextCursor);
+      setHasMoreAccounts(page.hasMore);
+    } catch {
+      setListError('Unable to load additional tenant accounts. Please retry.');
+    } finally {
+      setLoadingMoreAccounts(false);
+    }
+  };
 
   useEffect(() => {
     if (!canViewUsers) return;
@@ -702,6 +731,20 @@ export function HrAccountManagementPanel({ callerProfile }: HrAccountManagementP
             </tbody>
           </table>
         </div>
+
+        {hasMoreAccounts && (
+          <div className="px-5 py-3.5 border-t border-[#e6e7ea] bg-[#fafbfc] flex justify-center">
+            <button
+              type="button"
+              disabled={loadingMoreAccounts || statusBusyUid !== null}
+              onClick={() => void handleLoadMoreAccounts()}
+              className="h-[36px] px-4 border border-[#e6e7ea] hover:border-[#14161c] disabled:opacity-50 bg-white text-[13px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              {loadingMoreAccounts && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Load More Accounts</span>
+            </button>
+          </div>
+        )}
       </div>
       )}
     </div>

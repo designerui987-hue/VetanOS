@@ -1,7 +1,13 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
+import {
+  FieldValue,
+  Query,
+  QueryDocumentSnapshot,
+  Timestamp,
+  getFirestore,
+} from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import {
   AttendanceCoreDependencies,
@@ -225,6 +231,57 @@ function serializeCorrectionDocForFirestore(
   };
 }
 
+/**
+ * Fetches all Firestore documents matching a tenant-scoped query in bounded batches
+ * using `startAfter` so large collections are never silently truncated at 300/500 docs.
+ */
+async function fetchAllMatchingDocs(
+  baseQuery: Query,
+  batchSize = 500
+): Promise<QueryDocumentSnapshot[]> {
+  const docs: QueryDocumentSnapshot[] = [];
+  let lastDoc: QueryDocumentSnapshot | null = null;
+
+  while (true) {
+    const pagedQuery: Query = lastDoc
+      ? baseQuery.startAfter(lastDoc).limit(batchSize)
+      : baseQuery.limit(batchSize);
+    const snap = await pagedQuery.get();
+    if (snap.empty) {
+      break;
+    }
+    docs.push(...snap.docs);
+    if (snap.docs.length < batchSize) {
+      break;
+    }
+    lastDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  return docs;
+}
+
+/**
+ * Slices a deterministically sorted list using an opaque document-ID cursor.
+ */
+function paginateSortedByCursor<T>(
+  sortedItems: readonly T[],
+  getId: (item: T) => string,
+  limit: number,
+  cursor?: string | null
+): { items: T[]; nextCursor: string | null } {
+  let remaining = sortedItems;
+  if (cursor) {
+    const idx = remaining.findIndex((item) => getId(item) === cursor);
+    if (idx >= 0) {
+      remaining = remaining.slice(idx + 1);
+    }
+  }
+  const page = remaining.slice(0, limit);
+  const nextCursor =
+    remaining.length > limit && page.length > 0 ? getId(page[page.length - 1]) : null;
+  return { items: page, nextCursor };
+}
+
 function buildAttendanceDeps(): AttendanceCoreDependencies {
   const db = getNamedFirestore();
   return {
@@ -302,14 +359,14 @@ function buildAttendanceDeps(): AttendanceCoreDependencies {
       cursor,
     }) => {
       // Query strictly inside tenantId; apply server-side scope, date, status, and cursor pagination
-      let q = db.collection('attendance').where('tenantId', '==', tenantId);
+      let q: Query = db.collection('attendance').where('tenantId', '==', tenantId);
       if (employeeIds && employeeIds.length === 1) {
         q = q.where('employeeId', '==', employeeIds[0]);
       }
-      const snap = await q.limit(500).get();
+      const docs = await fetchAllMatchingDocs(q);
       const allowedSet = employeeIds ? new Set(employeeIds) : null;
 
-      let records = snap.docs
+      const records = docs
         .map((d) => parseFirestoreAttendanceDoc(d.id, d.data()))
         .filter((r) => {
           if (r.tenantId !== tenantId) return false;
@@ -324,26 +381,23 @@ function buildAttendanceDeps(): AttendanceCoreDependencies {
           return dateCmp !== 0 ? dateCmp : a.employeeId.localeCompare(b.employeeId);
         });
 
-      if (cursor) {
-        const idx = records.findIndex((r) => r.attendanceId === cursor);
-        if (idx >= 0) {
-          records = records.slice(idx + 1);
-        }
-      }
-
-      const page = records.slice(0, maxLimit);
-      const nextCursor = records.length > maxLimit ? page[page.length - 1]?.attendanceId ?? null : null;
+      const { items: page, nextCursor } = paginateSortedByCursor(
+        records,
+        (r) => r.attendanceId,
+        maxLimit,
+        cursor
+      );
       return { records: page, nextCursor };
     },
-    queryCorrections: async ({ tenantId, employeeIds, status, limit: maxLimit }) => {
-      let q = db.collection('attendanceCorrections').where('tenantId', '==', tenantId);
+    queryCorrections: async ({ tenantId, employeeIds, status, limit: maxLimit, cursor }) => {
+      let q: Query = db.collection('attendanceCorrections').where('tenantId', '==', tenantId);
       if (employeeIds && employeeIds.length === 1) {
         q = q.where('employeeId', '==', employeeIds[0]);
       }
-      const snap = await q.limit(300).get();
+      const docs = await fetchAllMatchingDocs(q);
       const allowedSet = employeeIds ? new Set(employeeIds) : null;
 
-      return snap.docs
+      const corrections = docs
         .map((d) => parseFirestoreCorrectionDoc(d.id, d.data()))
         .filter((c) => {
           if (c.tenantId !== tenantId) return false;
@@ -351,8 +405,18 @@ function buildAttendanceDeps(): AttendanceCoreDependencies {
           if (status && c.status !== status) return false;
           return true;
         })
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, maxLimit);
+        .sort((a, b) => {
+          const createdCmp = b.createdAt.localeCompare(a.createdAt);
+          return createdCmp !== 0 ? createdCmp : a.correctionId.localeCompare(b.correctionId);
+        });
+
+      const { items: page, nextCursor } = paginateSortedByCursor(
+        corrections,
+        (c) => c.correctionId,
+        maxLimit,
+        cursor
+      );
+      return { corrections: page, nextCursor };
     },
     generateCorrectionId: () => `corr_${randomUUID().replace(/-/g, '')}`,
   };

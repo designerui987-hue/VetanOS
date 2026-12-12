@@ -218,17 +218,28 @@ function createHarness(initialNowIso = '2026-12-11T04:00:00.000Z'): TestHarness 
         const nextCursor = rows.length > limit ? page[page.length - 1]?.attendanceId ?? null : null;
         return { records: page, nextCursor };
       },
-      queryCorrections: async ({ tenantId, employeeIds, status, limit }) => {
+      queryCorrections: async ({ tenantId, employeeIds, status, limit, cursor }) => {
         const allowed = employeeIds ? new Set(employeeIds) : null;
-        return Array.from(corrections.values())
+        let rows = Array.from(corrections.values())
           .filter((c) => {
             if (c.tenantId !== tenantId) return false;
             if (allowed && !allowed.has(c.employeeId)) return false;
             if (status && c.status !== status) return false;
             return true;
           })
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .slice(0, limit);
+          .sort((a, b) => {
+            const createdCmp = b.createdAt.localeCompare(a.createdAt);
+            return createdCmp !== 0 ? createdCmp : a.correctionId.localeCompare(b.correctionId);
+          });
+
+        if (cursor) {
+          const idx = rows.findIndex((c) => c.correctionId === cursor);
+          if (idx >= 0) rows = rows.slice(idx + 1);
+        }
+        const page = rows.slice(0, limit);
+        const nextCursor =
+          rows.length > limit && page.length > 0 ? page[page.length - 1].correctionId : null;
+        return { corrections: page, nextCursor };
       },
       now: () => harness.currentTime,
       generateCorrectionId: () => `corr_test_${++corrSeq}`,
@@ -668,6 +679,95 @@ describe('VetanOS TASK 04.3 — Attendance Foundation', () => {
     );
     assert.equal(lateOnly.records.length, 1);
     assert.equal(lateOnly.records[0].workDate, '2026-12-11');
+
+    // Corrections cursor pagination across > 300 records (no 300-record cap)
+    // and attendance pagination across > 500 records (no 500-record cap)
+    const largeAttendanceCount = 525;
+    for (let i = 0; i < largeAttendanceCount; i++) {
+      const dayOffset = Math.floor(i / 25);
+      const day = String(1 + dayOffset).padStart(2, '0');
+      const empId = `emp-bulk-${String(i).padStart(3, '0')}`;
+      const workDate = `2026-11-${day}`;
+      const attendanceId = `meridian-cloud__${empId}__${workDate}`;
+      h.attendance.set(attendanceId, {
+        attendanceId,
+        tenantId: 'meridian-cloud',
+        employeeId: empId,
+        userUid: `uid-${empId}`,
+        workDate,
+        checkInAt: `${workDate}T04:00:00.000Z`,
+        checkOutAt: `${workDate}T12:30:00.000Z`,
+        workedMinutes: 510,
+        attendanceStatus: 'PRESENT',
+        checkInState: 'CHECKED_OUT',
+        source: 'WEB_SELF_SERVICE',
+        latestCorrectionId: null,
+        latestCorrectionStatus: null,
+        createdAt: `${workDate}T04:00:00.000Z`,
+        updatedAt: `${workDate}T12:30:00.000Z`,
+        createdByUid: `uid-${empId}`,
+        updatedByUid: `uid-${empId}`,
+      });
+    }
+
+    let collectedAttendance = 0;
+    let attCursor: string | null | undefined = undefined;
+    do {
+      const res = await executeListAttendanceRecords(
+        authFor(h, 'uid-m-hr'),
+        { pageSize: 100, cursor: attCursor },
+        h.deps
+      );
+      collectedAttendance += res.records.length;
+      attCursor = res.nextCursor;
+    } while (attCursor);
+    assert.equal(collectedAttendance, largeAttendanceCount + 3);
+
+    const largeCorrectionsCount = 320;
+    for (let i = 0; i < largeCorrectionsCount; i++) {
+      const correctionId = `corr_bulk_${String(i).padStart(3, '0')}`;
+      const ts = new Date(Date.UTC(2026, 11, 1, 0, i, 0)).toISOString();
+      h.corrections.set(correctionId, {
+        correctionId,
+        attendanceId: 'meridian-cloud__emp-5__2026-12-01',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-5',
+        requesterUid: 'uid-m-emp',
+        workDate: '2026-12-01',
+        requestedCheckInAt: '2026-12-01T04:00:00.000Z',
+        requestedCheckOutAt: '2026-12-01T13:00:00.000Z',
+        requestedStatus: 'PRESENT',
+        reason: `Bulk correction request #${i}`,
+        status: 'PENDING',
+        originalSnapshot: {
+          checkInAt: null,
+          checkOutAt: null,
+          workedMinutes: 0,
+          attendanceStatus: 'ABSENT',
+          checkInState: 'NOT_CHECKED_IN',
+        },
+        appliedSnapshot: null,
+        reviewedByUid: null,
+        reviewedByRole: null,
+        reviewedAt: null,
+        reviewReason: null,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+    }
+
+    let collectedCorrections = 0;
+    let corrCursor: string | null | undefined = undefined;
+    do {
+      const res = await executeListAttendanceCorrections(
+        authFor(h, 'uid-m-hr'),
+        { pageSize: 100, cursor: corrCursor },
+        h.deps
+      );
+      collectedCorrections += res.corrections.length;
+      corrCursor = res.nextCursor;
+    } while (corrCursor);
+    assert.equal(collectedCorrections, largeCorrectionsCount);
   });
 
   it('7. Strictly isolates Demo Preview from Live attendance services with zero silent fallback', () => {

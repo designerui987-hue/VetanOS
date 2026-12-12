@@ -125,9 +125,11 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
   const [serverWorkDate, setServerWorkDate] = useState<string>(todayIsoIst());
   const [teamHierarchyReady, setTeamHierarchyReady] = useState<boolean>(true);
   const [corrections, setCorrections] = useState<AttendanceCorrectionDoc[]>([]);
+  const [correctionsNextCursor, setCorrectionsNextCursor] = useState<string | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [loadingMoreCorrections, setLoadingMoreCorrections] = useState<boolean>(false);
   const [backendError, setBackendError] = useState<LiveAttendanceBackendError | null>(null);
   const [actionBanner, setActionBanner] = useState<{
     tone: 'ok' | 'danger';
@@ -173,7 +175,9 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
   const loadData = useCallback(async () => {
     if (scope === 'none' || !rbac.principal) {
       setRecords([]);
+      setNextCursor(null);
       setCorrections([]);
+      setCorrectionsNextCursor(null);
       setLoading(false);
       return;
     }
@@ -200,11 +204,13 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
       setServerWorkDate(attRes.serverWorkDate);
       setTeamHierarchyReady(attRes.teamHierarchyReady);
       setCorrections(corrRes.corrections);
+      setCorrectionsNextCursor(corrRes.nextCursor);
       setBackendError(null);
     } catch (err) {
       setRecords([]);
       setNextCursor(null);
       setCorrections([]);
+      setCorrectionsNextCursor(null);
       setBackendError(classifyAttendanceCallableError(err, 'listAttendanceRecords'));
     } finally {
       setLoading(false);
@@ -234,6 +240,26 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
       setActionBanner({ tone: 'danger', message: classified.message });
     } finally {
       setLoadingMore(false);
+    }
+  };
+
+  const handleLoadMoreCorrections = async () => {
+    if (!correctionsNextCursor || loadingMoreCorrections || backendError?.unavailable) return;
+    setLoadingMoreCorrections(true);
+    try {
+      const res = await callListAttendanceCorrections({
+        status: correctionFilter,
+        employeeId: scope !== 'self' && employeeFilter.trim() ? employeeFilter.trim() : undefined,
+        pageSize: 30,
+        cursor: correctionsNextCursor,
+      });
+      setCorrections((prev) => [...prev, ...res.corrections]);
+      setCorrectionsNextCursor(res.nextCursor);
+    } catch (err) {
+      const classified = classifyAttendanceCallableError(err, 'listAttendanceCorrections');
+      setActionBanner({ tone: 'danger', message: classified.message });
+    } finally {
+      setLoadingMoreCorrections(false);
     }
   };
 
@@ -952,95 +978,111 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
           ) : corrections.length === 0 ? (
             <EmptyState message="No attendance correction requests match the active filters." />
           ) : (
-            <div className="border border-[#e6e7ea] bg-white divide-y divide-[#e6e7ea]">
-              {corrections.map((corr) => {
-                const badge = correctionStatusBadge(corr.status);
-                const isOwnRequest =
-                  corr.requesterUid === userProfile.uid ||
-                  corr.employeeId === userProfile.employeeId;
-                const canDecideThis =
-                  canReviewCorrections && corr.status === 'PENDING' && !isOwnRequest && !isUnavailable;
+            <>
+              <div className="border border-[#e6e7ea] bg-white divide-y divide-[#e6e7ea]">
+                {corrections.map((corr) => {
+                  const badge = correctionStatusBadge(corr.status);
+                  const isOwnRequest =
+                    corr.requesterUid === userProfile.uid ||
+                    corr.employeeId === userProfile.employeeId;
+                  const canDecideThis =
+                    canReviewCorrections && corr.status === 'PENDING' && !isOwnRequest && !isUnavailable;
 
-                return (
-                  <div
-                    key={corr.correctionId}
-                    className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="text-[14.5px] font-medium text-[#14161c] tabular-nums">
-                          {formatIsoDateDisplay(corr.workDate)} · Employee{' '}
-                          <code>{corr.employeeId}</code>
-                        </span>
-                        <StatusLabel tone={badge.tone}>{badge.label}</StatusLabel>
-                      </div>
-                      <div className="text-[13px] text-[#4b5563] tabular-nums">
-                        Requested: {formatUtcIsoToIstTime(corr.requestedCheckInAt) ?? '—'}–
-                        {formatUtcIsoToIstTime(corr.requestedCheckOutAt) ?? '—'} IST (
-                        {corr.requestedStatus}) · Original:{' '}
-                        {formatUtcIsoToIstTime(corr.originalSnapshot.checkInAt) ?? '—'}–
-                        {formatUtcIsoToIstTime(corr.originalSnapshot.checkOutAt) ?? '—'} (
-                        {corr.originalSnapshot.attendanceStatus})
-                      </div>
-                      <div className="text-[12.5px] text-[#7b7f8a]">{corr.reason}</div>
-                      {corr.reviewedByUid && (
-                        <div className="text-[12px] text-[#7b7f8a]">
-                          Decided by <code>{corr.reviewedByUid}</code> ({corr.reviewedByRole}) ·{' '}
-                          {corr.reviewReason}
+                  return (
+                    <div
+                      key={corr.correctionId}
+                      className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="text-[14.5px] font-medium text-[#14161c] tabular-nums">
+                            {formatIsoDateDisplay(corr.workDate)} · Employee{' '}
+                            <code>{corr.employeeId}</code>
+                          </span>
+                          <StatusLabel tone={badge.tone}>{badge.label}</StatusLabel>
                         </div>
-                      )}
+                        <div className="text-[13px] text-[#4b5563] tabular-nums">
+                          Requested: {formatUtcIsoToIstTime(corr.requestedCheckInAt) ?? '—'}–
+                          {formatUtcIsoToIstTime(corr.requestedCheckOutAt) ?? '—'} IST (
+                          {corr.requestedStatus}) · Original:{' '}
+                          {formatUtcIsoToIstTime(corr.originalSnapshot.checkInAt) ?? '—'}–
+                          {formatUtcIsoToIstTime(corr.originalSnapshot.checkOutAt) ?? '—'} (
+                          {corr.originalSnapshot.attendanceStatus})
+                        </div>
+                        <div className="text-[12.5px] text-[#7b7f8a]">{corr.reason}</div>
+                        {corr.reviewedByUid && (
+                          <div className="text-[12px] text-[#7b7f8a]">
+                            Decided by <code>{corr.reviewedByUid}</code> ({corr.reviewedByRole}) ·{' '}
+                            {corr.reviewReason}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCorrection(corr)}
+                          className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#14161c] text-[12.5px] font-medium text-[#14161c] cursor-pointer"
+                        >
+                          Audit Trail
+                        </button>
+
+                        {corr.status === 'PENDING' && canReviewCorrections && isOwnRequest && (
+                          <span className="text-[12px] text-[#7b7f8a] px-2">
+                            Self-approval prohibited
+                          </span>
+                        )}
+
+                        {canDecideThis && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReviewTarget(corr);
+                                setReviewDecision('APPROVED');
+                                setReviewReason('');
+                                setReviewErr('');
+                              }}
+                              className="h-[34px] px-3 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[12.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Approve</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReviewTarget(corr);
+                                setReviewDecision('REJECTED');
+                                setReviewReason('');
+                                setReviewErr('');
+                              }}
+                              className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#dc2626] hover:text-[#dc2626] text-[#4b5563] text-[12.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Reject</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
+                  );
+                })}
+              </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedCorrection(corr)}
-                        className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#14161c] text-[12.5px] font-medium text-[#14161c] cursor-pointer"
-                      >
-                        Audit Trail
-                      </button>
-
-                      {corr.status === 'PENDING' && canReviewCorrections && isOwnRequest && (
-                        <span className="text-[12px] text-[#7b7f8a] px-2">
-                          Self-approval prohibited
-                        </span>
-                      )}
-
-                      {canDecideThis && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReviewTarget(corr);
-                              setReviewDecision('APPROVED');
-                              setReviewReason('');
-                              setReviewErr('');
-                            }}
-                            className="h-[34px] px-3 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[12.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReviewTarget(corr);
-                              setReviewDecision('REJECTED');
-                              setReviewReason('');
-                              setReviewErr('');
-                            }}
-                            className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#dc2626] hover:text-[#dc2626] text-[#4b5563] text-[12.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Reject</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+              {correctionsNextCursor && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadMoreCorrections()}
+                    disabled={loadingMoreCorrections}
+                    className="h-[38px] px-4 border border-[#e6e7ea] hover:border-[#14161c] bg-white text-[13px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {loadingMoreCorrections && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Load More Corrections</span>
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

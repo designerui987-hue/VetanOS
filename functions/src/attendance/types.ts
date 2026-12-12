@@ -174,10 +174,12 @@ export interface ListAttendanceCorrectionsInput {
   status?: AttendanceCorrectionStatus | 'ALL';
   employeeId?: string;
   pageSize?: number;
+  cursor?: string | null;
 }
 
 export interface ListAttendanceCorrectionsResult {
   corrections: AttendanceCorrectionDoc[];
+  nextCursor: string | null;
   scope: AttendanceScopeKind;
   canReviewAny: boolean;
   teamHierarchyReady: boolean;

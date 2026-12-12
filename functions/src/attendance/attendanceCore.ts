@@ -98,7 +98,8 @@ export interface AttendanceCoreDependencies {
     employeeIds?: readonly string[];
     status?: AttendanceCorrectionDoc['status'];
     limit: number;
-  }) => Promise<AttendanceCorrectionDoc[]>;
+    cursor?: string | null;
+  }) => Promise<{ corrections: AttendanceCorrectionDoc[]; nextCursor: string | null }>;
   /** Authoritative server clock provider (injectable for deterministic tests). */
   now?: () => Date;
   /** Deterministic or UUID generator for correction document IDs. */
@@ -1122,15 +1123,16 @@ export async function executeListAttendanceCorrections(
     employeeIdsFilter = [requestedEmployeeId];
   }
 
-  const rawCorrections = await deps.queryCorrections({
+  const result = await deps.queryCorrections({
     tenantId: profile.tenantId,
     employeeIds: employeeIdsFilter,
     status: statusFilter,
     limit,
+    cursor: input.cursor ?? null,
   });
 
   const allowedSet = employeeIdsFilter ? new Set(employeeIdsFilter) : null;
-  const corrections = rawCorrections.filter(
+  const corrections = result.corrections.filter(
     (c) =>
       c.tenantId === profile.tenantId &&
       (!allowedSet || allowedSet.has(c.employeeId))
@@ -1138,6 +1140,7 @@ export async function executeListAttendanceCorrections(
 
   return {
     corrections,
+    nextCursor: result.nextCursor,
     scope,
     canReviewAny: canReview,
     teamHierarchyReady,

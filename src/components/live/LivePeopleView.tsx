@@ -6,6 +6,7 @@ import {
   Database,
   KeyRound,
   Loader2,
+  Mail,
   Pencil,
   RefreshCw,
   Search,
@@ -43,13 +44,14 @@ import { WorkspaceModule } from '../../state/useHrmsStore';
 import { AccountSecurityPanel } from '../AccountSecurityPanel';
 import { HrAccountManagementPanel } from '../HrAccountManagementPanel';
 import { EmptyState, PageHeader, SlideOverDrawer, StatusLabel } from '../ui';
+import { InvitationManagementPanel } from './InvitationManagementPanel';
 
 interface LivePeopleViewProps {
   userProfile: UserProfile;
   onNavigate?: (module: WorkspaceModule) => void;
 }
 
-type LivePeopleTab = 'directory' | 'provision' | 'security';
+type LivePeopleTab = 'directory' | 'provision' | 'invitations' | 'security';
 
 function accessStatusMeta(status: UserAccountStatus) {
   if (status === 'ACTIVE') return { tone: 'ok' as const, label: 'ACTIVE' };
@@ -424,6 +426,21 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
           </button>
         )}
 
+        {canProvisionAccounts && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('invitations')}
+            className={`h-[40px] px-4 text-[13.5px] font-medium inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+              effectiveTab === 'invitations'
+                ? 'border-[#2b8bf2] text-[#14161c]'
+                : 'border-transparent text-[#7b7f8a] hover:text-[#14161c]'
+            }`}
+          >
+            <Mail className="w-4 h-4" />
+            <span>Invitations</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setActiveTab('security')}
@@ -441,6 +458,11 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
       {/* Tab 1: Trusted Account Provisioning (reuses existing Cloud Function flow) */}
       {effectiveTab === 'provision' && canProvisionAccounts && (
         <HrAccountManagementPanel callerProfile={userProfile} />
+      )}
+
+      {/* Tab 1b: Employee Invitations & Activation Lifecycle */}
+      {effectiveTab === 'invitations' && canProvisionAccounts && (
+        <InvitationManagementPanel callerProfile={userProfile} />
       )}
 
       {/* Tab 2: Account Security */}

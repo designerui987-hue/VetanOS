@@ -40,7 +40,7 @@ import {
   executeProvisionEmployeeAccount,
   executeUpdateEmployeeAccountStatus,
 } from './provisioningCore';
-import type { AuditEventRecord } from './rbac';
+import { type AuditEventRecord, isValidAccountStatus } from './rbac';
 import {
   TenantCoreDependencies,
   executeAssignPlatformAdmin,
@@ -71,6 +71,24 @@ import {
   ListEmployeesInput,
   UpdateEmployeeInput,
 } from './employee/types';
+import { createWebhookEmailDeliveryAdapter } from './invitation/emailAdapter';
+import {
+  InvitationCoreDependencies,
+  executeCompleteEmployeeActivation,
+  executeInviteEmployee,
+  executeListInvitations,
+  executeResendInvitation,
+  executeRevokeInvitation,
+} from './invitation/invitationCore';
+import {
+  InvitationRecord,
+  InvitationStatus,
+  InviteEmployeeInput,
+  ListInvitationsInput,
+  ResendInvitationInput,
+  RevokeInvitationInput,
+  isValidInvitationStatus,
+} from './invitation/types';
 
 /**
  * Exposed Firebase Cloud Functions v2 callables:
@@ -352,6 +370,216 @@ function buildEmployeeDeps(): EmployeeCoreDependencies {
         cursor
       );
       return { employees: page, nextCursor };
+    },
+  };
+}
+
+function parseFirestoreInvitationDoc(
+  docId: string,
+  data: Record<string, unknown>
+): InvitationRecord {
+  const statusRaw = typeof data.status === 'string' ? data.status : 'FAILED';
+  return {
+    invitationId: typeof data.invitationId === 'string' ? data.invitationId : docId,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeDocId: typeof data.employeeDocId === 'string' ? data.employeeDocId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    workEmail: typeof data.workEmail === 'string' ? data.workEmail : '',
+    role: data.role as InvitationRecord['role'],
+    targetUid: typeof data.targetUid === 'string' ? data.targetUid : '',
+    status: (isValidInvitationStatus(statusRaw) ? statusRaw : 'FAILED') as InvitationStatus,
+    expiresAt: toIsoStringOrNull(data.expiresAt) ?? new Date(0).toISOString(),
+    sentAt: toIsoStringOrNull(data.sentAt),
+    attemptCount: typeof data.attemptCount === 'number' ? data.attemptCount : 0,
+    acceptedAt: toIsoStringOrNull(data.acceptedAt),
+    revokedAt: toIsoStringOrNull(data.revokedAt),
+    lastErrorCode: typeof data.lastErrorCode === 'string' ? data.lastErrorCode : null,
+    createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
+    createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+  };
+}
+
+function buildInvitationDeps(): InvitationCoreDependencies {
+  const db = getNamedFirestore();
+  const adminAuth = getAuth(getAdminApp());
+  const appUrl = process.env.APP_URL?.trim();
+  const actionCodeSettings = appUrl ? { url: appUrl, handleCodeInApp: false } : undefined;
+
+  return {
+    getUserProfile: fetchStoredUserProfile,
+    getTenantById: fetchStoredTenantRecord,
+    getAuthUserByEmail: async (email: string) => {
+      try {
+        const userRecord = await adminAuth.getUserByEmail(email);
+        return {
+          uid: userRecord.uid,
+          email: userRecord.email ?? null,
+          emailVerified: userRecord.emailVerified === true,
+          disabled: userRecord.disabled === true,
+        };
+      } catch (err: unknown) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/user-not-found') {
+          return null;
+        }
+        throw err;
+      }
+    },
+    createAuthUser: async ({ email, password, displayName, disabled }) => {
+      const created = await adminAuth.createUser({
+        email,
+        password,
+        displayName,
+        disabled,
+        emailVerified: false,
+      });
+      return { uid: created.uid };
+    },
+    deleteAuthUser: async (uid: string) => {
+      await adminAuth.deleteUser(uid);
+    },
+    setAuthUserDisabled: async (uid: string, disabled: boolean) => {
+      await adminAuth.updateUser(uid, { disabled });
+    },
+    revokeRefreshTokens: async (uid: string) => {
+      await adminAuth.revokeRefreshTokens(uid);
+    },
+    generatePasswordResetLink: async (email: string) =>
+      adminAuth.generatePasswordResetLink(email, actionCodeSettings),
+    generateEmailVerificationLink: async (email: string) =>
+      adminAuth.generateEmailVerificationLink(email, actionCodeSettings),
+    sendInvitationEmail: createWebhookEmailDeliveryAdapter(),
+    generateInitialSecret: generateSecureInitialPassword,
+    generateInvitationId: () => `inv_${randomUUID().replace(/-/g, '')}`,
+    runInvitationTransaction: async (fn) =>
+      db.runTransaction(async (tx) =>
+        fn({
+          getEmployee: async (employeeDocId: string) => {
+            const snap = await tx.get(db.collection('employees').doc(employeeDocId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreEmployeeDoc(snap.id, data) : null;
+          },
+          setEmployeeUserUid: async (employeeDocId: string, userUid: string) => {
+            tx.update(db.collection('employees').doc(employeeDocId), {
+              userUid,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          getUserProfile: async (uid: string) => {
+            const snap = await tx.get(db.collection('users').doc(uid));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            if (!data) return null;
+            return {
+              uid: typeof data.uid === 'string' ? data.uid : snap.id,
+              email: typeof data.email === 'string' ? data.email : '',
+              displayName: typeof data.displayName === 'string' ? data.displayName : '',
+              role: data.role as StoredUserProfileRecord['role'],
+              status: (isValidAccountStatus(data.status)
+                ? data.status
+                : 'INACTIVE') as UserAccountStatus,
+              tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+              employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+            };
+          },
+          setUserProfile: async (profile: StoredUserProfileRecord) => {
+            tx.set(db.collection('users').doc(profile.uid), {
+              ...profile,
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          updateUserProfileStatus: async (uid: string, status: StoredUserProfileRecord['status']) => {
+            tx.update(db.collection('users').doc(uid), {
+              status,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          getInvitation: async (invitationId: string) => {
+            const snap = await tx.get(db.collection('invitations').doc(invitationId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreInvitationDoc(snap.id, data) : null;
+          },
+          getActiveInvitationForEmployee: async (tenantId: string, employeeDocId: string) => {
+            const q = db
+              .collection('invitations')
+              .where('tenantId', '==', tenantId)
+              .where('employeeDocId', '==', employeeDocId)
+              .where('status', '==', 'INVITED')
+              .limit(1);
+            const snap = await tx.get(q);
+            if (snap.empty) return null;
+            const d = snap.docs[0];
+            return parseFirestoreInvitationDoc(d.id, d.data());
+          },
+          setInvitation: async (invitation: InvitationRecord) => {
+            tx.set(db.collection('invitations').doc(invitation.invitationId), {
+              ...invitation,
+              expiresAt: Timestamp.fromDate(new Date(invitation.expiresAt)),
+              sentAt: invitation.sentAt ? Timestamp.fromDate(new Date(invitation.sentAt)) : null,
+              acceptedAt: invitation.acceptedAt
+                ? Timestamp.fromDate(new Date(invitation.acceptedAt))
+                : null,
+              revokedAt: invitation.revokedAt
+                ? Timestamp.fromDate(new Date(invitation.revokedAt))
+                : null,
+              createdAt: Timestamp.fromDate(new Date(invitation.createdAt)),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          writeAuditEvent: async (event: AuditEventRecord) => {
+            const auditRef = db.collection('auditLogs').doc();
+            tx.set(auditRef, {
+              ...event,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+        })
+      ),
+    queryInvitations: async ({ tenantId, status, employeeId, limit: maxLimit, cursor }) => {
+      let q: Query = db.collection('invitations').where('tenantId', '==', tenantId);
+      if (employeeId) {
+        q = q.where('employeeId', '==', employeeId);
+      }
+      const docs = await fetchAllMatchingDocs(q);
+      const invitations = docs
+        .map((d) => parseFirestoreInvitationDoc(d.id, d.data()))
+        .filter((inv) => {
+          if (inv.tenantId !== tenantId) return false;
+          if (status && inv.status !== status) return false;
+          if (employeeId && inv.employeeId !== employeeId) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const createdCmp = b.createdAt.localeCompare(a.createdAt);
+          return createdCmp !== 0 ? createdCmp : a.invitationId.localeCompare(b.invitationId);
+        });
+
+      const { items: page, nextCursor } = paginateSortedByCursor(
+        invitations,
+        (inv) => inv.invitationId,
+        maxLimit,
+        cursor
+      );
+      return { invitations: page, nextCursor };
+    },
+    findInvitedInvitationForUid: async (uid: string) => {
+      const snap = await db
+        .collection('invitations')
+        .where('targetUid', '==', uid)
+        .where('status', '==', 'INVITED')
+        .limit(1)
+        .get();
+      if (snap.empty) return null;
+      const d = snap.docs[0];
+      return parseFirestoreInvitationDoc(d.id, d.data());
     },
   };
 }
@@ -1095,6 +1323,80 @@ export const listEmployees = onCall<Partial<ListEmployeesInput>>(
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while listing employee records.');
+    }
+  }
+);
+
+export const inviteEmployee = onCall<Partial<InviteEmployeeInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeInviteEmployee(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildInvitationDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while inviting the employee.');
+    }
+  }
+);
+
+export const resendEmployeeInvitation = onCall<Partial<ResendInvitationInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeResendInvitation(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildInvitationDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while resending the invitation.');
+    }
+  }
+);
+
+export const revokeEmployeeInvitation = onCall<Partial<RevokeInvitationInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeRevokeInvitation(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildInvitationDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while revoking the invitation.');
+    }
+  }
+);
+
+export const listEmployeeInvitations = onCall<Partial<ListInvitationsInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListInvitations(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildInvitationDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while listing employee invitations.');
+    }
+  }
+);
+
+export const completeEmployeeActivation = onCall<Record<string, never>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeCompleteEmployeeActivation(
+        extractCallerAuth(request.auth),
+        buildInvitationDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while completing account activation.');
     }
   }
 );

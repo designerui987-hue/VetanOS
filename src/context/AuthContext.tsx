@@ -20,6 +20,10 @@ import {
   fetchUserProfile,
   normalizeEmail,
 } from '../services/userProfileService';
+import {
+  callCompleteEmployeeActivation,
+  formatInvitationError,
+} from '../services/invitationService';
 
 export type SessionMode = 'live' | 'demo_preview';
 
@@ -92,8 +96,9 @@ export async function runSessionRevalidation(params: {
   currentUser: AuthUserSummary | null;
   reloadAuthUser: () => Promise<AuthUserSummary | null>;
   fetchProfile: (uid: string, email?: string | null) => Promise<ProfileResolutionResult>;
+  completeActivation?: () => Promise<boolean>;
 }): Promise<SessionRevalidationOutcome> {
-  const { currentUser, reloadAuthUser, fetchProfile } = params;
+  const { currentUser, reloadAuthUser, fetchProfile, completeActivation } = params;
   if (!currentUser) {
     return {
       ok: false,
@@ -174,6 +179,23 @@ export async function runSessionRevalidation(params: {
       authError: msg,
       requiresSignOut: false,
     };
+  }
+
+  if (profileResult.status === 'INACTIVE_ACCOUNT' && completeActivation) {
+    try {
+      const activated = await completeActivation();
+      if (activated) {
+        profileResult = await fetchProfile(refreshedUser.uid, refreshedUser.email);
+      }
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        user: refreshedUser,
+        profileResult: null,
+        authError: formatInvitationError(err, 'account activation'),
+        requiresSignOut: false,
+      };
+    }
   }
 
   const isActiveAndConsistent =
@@ -378,9 +400,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfileResult(null);
     setAuthError(null);
     try {
-      const result = await fetchUserProfile(user.uid, user.email);
+      let result = await fetchUserProfile(user.uid, user.email);
       if (!coordinatorRef.current.isCurrent(token)) {
         return false;
+      }
+      if (result.status === 'INACTIVE_ACCOUNT') {
+        const activation = await callCompleteEmployeeActivation();
+        if (!coordinatorRef.current.isCurrent(token)) {
+          return false;
+        }
+        if (activation.activated) {
+          result = await fetchUserProfile(user.uid, user.email);
+          if (!coordinatorRef.current.isCurrent(token)) {
+            return false;
+          }
+        }
       }
       setProfileResult(result);
       return result.status === 'ACTIVE' && result.profile !== null;
@@ -409,6 +443,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         currentUser: user,
         reloadAuthUser: reloadCurrentAuthUser,
         fetchProfile: fetchUserProfile,
+        completeActivation: async () => {
+          const res = await callCompleteEmployeeActivation();
+          return res.activated;
+        },
       });
 
       if (!coordinatorRef.current.isCurrent(token)) {

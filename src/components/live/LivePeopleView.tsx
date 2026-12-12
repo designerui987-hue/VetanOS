@@ -6,6 +6,7 @@ import {
   Database,
   KeyRound,
   Loader2,
+  Mail,
   Pencil,
   RefreshCw,
   ScrollText,
@@ -45,13 +46,14 @@ import { AccountSecurityPanel } from '../AccountSecurityPanel';
 import { HrAccountManagementPanel } from '../HrAccountManagementPanel';
 import { EmptyState, PageHeader, SlideOverDrawer, StatusLabel } from '../ui';
 import { LiveAuditLogsView } from './LiveAuditLogsView';
+import { InvitationManagementPanel } from './InvitationManagementPanel';
 
 interface LivePeopleViewProps {
   userProfile: UserProfile;
   onNavigate?: (module: WorkspaceModule) => void;
 }
 
-type LivePeopleTab = 'directory' | 'provision' | 'auditLogs' | 'security';
+type LivePeopleTab = 'directory' | 'provision' | 'invitations' | 'auditLogs' | 'security';
 
 function accessStatusMeta(status: UserAccountStatus) {
   if (status === 'ACTIVE') return { tone: 'ok' as const, label: 'ACTIVE' };
@@ -429,6 +431,21 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
           </button>
         )}
 
+        {canProvisionAccounts && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('invitations')}
+            className={`h-[40px] px-4 text-[13.5px] font-medium inline-flex items-center gap-2 border-b-2 transition-colors cursor-pointer ${
+              effectiveTab === 'invitations'
+                ? 'border-[#2b8bf2] text-[#14161c]'
+                : 'border-transparent text-[#7b7f8a] hover:text-[#14161c]'
+            }`}
+          >
+            <Mail className="w-4 h-4" />
+            <span>Invitations</span>
+          </button>
+        )}
+
         {canViewAuditLogs && (
           <button
             type="button"
@@ -463,7 +480,12 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
         <HrAccountManagementPanel callerProfile={userProfile} />
       )}
 
-      {/* Tab 1b: Tenant Audit Log Viewer */}
+      {/* Tab 1b: Employee Invitations & Activation Lifecycle */}
+      {effectiveTab === 'invitations' && canProvisionAccounts && (
+        <InvitationManagementPanel callerProfile={userProfile} />
+      )}
+
+      {/* Tab 1c: Tenant Audit Log Viewer */}
       {effectiveTab === 'auditLogs' && canViewAuditLogs && (
         <LiveAuditLogsView callerProfile={userProfile} />
       )}

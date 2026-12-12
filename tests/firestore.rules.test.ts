@@ -1100,7 +1100,51 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
     }
   });
 
-  it('17. Enforces TENANT_OWNER and HR_EXECUTIVE /users rules parity and denies /auditLogs client access', async () => {
+  it('17. Denies direct client reads/writes on /invitations', async () => {
+    const superDb = testEnv
+      .authenticatedContext('uid-m-super', {
+        email: 'super@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const empDb = testEnv
+      .authenticatedContext('uid-m-emp', {
+        email: 'emp@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().collection('invitations').doc('inv_test_1').set({
+        invitationId: 'inv_test_1',
+        tenantId: 'meridian-cloud',
+        employeeId: 'EMP-1',
+        workEmail: 'emp@meridiancloud.in',
+        status: 'INVITED',
+      });
+    });
+
+    for (const db of [superDb, empDb, unauthDb]) {
+      await assertFails(db.collection('invitations').doc('inv_test_1').get());
+      await assertFails(
+        db.collection('invitations').doc('inv_test_2').set({
+          invitationId: 'inv_test_2',
+          tenantId: 'meridian-cloud',
+          employeeId: 'EMP-2',
+          workEmail: 'emp2@meridiancloud.in',
+          status: 'INVITED',
+        })
+      );
+      await assertFails(
+        db.collection('invitations').doc('inv_test_1').update({
+          status: 'ACCEPTED',
+        })
+      );
+    }
+  });
+
+  it('18. Enforces TENANT_OWNER and HR_EXECUTIVE /users rules parity and denies /auditLogs client access', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const adminDb = ctx.firestore();
       await adminDb.collection('users').doc('uid-m-owner').set({

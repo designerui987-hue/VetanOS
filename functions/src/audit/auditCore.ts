@@ -32,6 +32,7 @@ const VALID_RESOURCE_TYPES: readonly AuditEventTarget['resourceType'][] = [
   'tenant',
   'platform_admin',
   'employee',
+  'invitation',
   'user',
   'payroll_run',
   'attendance_record',

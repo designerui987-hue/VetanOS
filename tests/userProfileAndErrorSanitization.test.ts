@@ -609,6 +609,22 @@ describe('VetanOS TASK 05.1.2 — BUG-01 & BUG-03 Regression Suite', () => {
         }),
       /Invalid user profile pagination cursor snapshot/
     );
+    // Rejects non-existent compat snapshot (exists: false) and accepts existing compat snapshot (exists: true)
+    assert.throws(
+      () =>
+        validateUserProfilePageCursor({
+          uid: 'uid-map-1',
+          snapshot: { ...fakeSnapshot, exists: false },
+        }),
+      /Invalid user profile pagination cursor snapshot/
+    );
+    assert.equal(
+      validateUserProfilePageCursor({
+        uid: 'uid-map-1',
+        snapshot: { ...fakeSnapshot, exists: true },
+      }).uid,
+      'uid-map-1'
+    );
 
     // Without snapshot, non-scalar displayName fails loudly
     assert.throws(

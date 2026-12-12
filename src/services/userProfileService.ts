@@ -345,10 +345,14 @@ function isValidDocumentSnapshotCursor(
     data?: unknown;
     ref?: unknown;
   };
+  const hasValidExists = expectedDb
+    ? typeof candidate.exists === 'function'
+    : typeof candidate.exists === 'function' || candidate.exists === true;
+
   if (
     typeof candidate.id !== 'string' ||
     candidate.id !== expectedUid ||
-    typeof candidate.exists !== 'function' ||
+    !hasValidExists ||
     typeof candidate.data !== 'function'
   ) {
     return false;

@@ -71,6 +71,13 @@ import {
   ListEmployeesInput,
   UpdateEmployeeInput,
 } from './employee/types';
+import {
+  AuditCoreDependencies,
+  StoredAuditLogRecord,
+  executeGetAuditLogDetails,
+  executeListAuditLogs,
+} from './audit/auditCore';
+import type { GetAuditLogDetailsInput, ListAuditLogsInput } from './audit/types';
 
 /**
  * Exposed Firebase Cloud Functions v2 callables:
@@ -352,6 +359,105 @@ function buildEmployeeDeps(): EmployeeCoreDependencies {
         cursor
       );
       return { employees: page, nextCursor };
+    },
+  };
+}
+
+function parseFirestoreAuditDoc(
+  docId: string,
+  data: Record<string, unknown>
+): StoredAuditLogRecord {
+  const actorRaw =
+    data.actor && typeof data.actor === 'object' ? (data.actor as Record<string, unknown>) : {};
+  const targetRaw =
+    data.target && typeof data.target === 'object' ? (data.target as Record<string, unknown>) : {};
+  const metadataRaw =
+    data.metadata && typeof data.metadata === 'object'
+      ? (data.metadata as Record<string, string | number | boolean | null>)
+      : {};
+
+  return {
+    eventId: docId,
+    eventType: data.eventType as StoredAuditLogRecord['eventType'],
+    outcome: data.outcome as StoredAuditLogRecord['outcome'],
+    occurredAtIso:
+      typeof data.occurredAtIso === 'string'
+        ? data.occurredAtIso
+        : toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    actor: {
+      uid: typeof actorRaw.uid === 'string' ? actorRaw.uid : '',
+      role: actorRaw.role as StoredAuditLogRecord['actor']['role'],
+      tenantId: typeof actorRaw.tenantId === 'string' ? actorRaw.tenantId : '',
+      ...(typeof actorRaw.employeeId === 'string' ? { employeeId: actorRaw.employeeId } : {}),
+    },
+    target: {
+      resourceType: targetRaw.resourceType as StoredAuditLogRecord['target']['resourceType'],
+      resourceId: typeof targetRaw.resourceId === 'string' ? targetRaw.resourceId : '',
+      tenantId: typeof targetRaw.tenantId === 'string' ? targetRaw.tenantId : '',
+      ...(typeof targetRaw.employeeId === 'string' ? { employeeId: targetRaw.employeeId } : {}),
+    },
+    metadata: metadataRaw,
+  };
+}
+
+function buildAuditDeps(): AuditCoreDependencies {
+  const db = getNamedFirestore();
+  return {
+    getUserProfile: fetchStoredUserProfile,
+    getTenantById: fetchStoredTenantRecord,
+    queryAuditLogs: async ({
+      tenantId,
+      eventType,
+      outcome,
+      actorUid,
+      targetResourceType,
+      targetResourceId,
+      fromIso,
+      toIso,
+      limit,
+      cursor,
+    }) => {
+      let q: Query = db.collection('auditLogs').where('tenantId', '==', tenantId);
+      if (eventType) {
+        q = q.where('eventType', '==', eventType);
+      } else if (outcome) {
+        q = q.where('outcome', '==', outcome);
+      } else if (actorUid) {
+        q = q.where('actor.uid', '==', actorUid);
+      } else if (targetResourceType) {
+        q = q.where('target.resourceType', '==', targetResourceType);
+      } else if (targetResourceId) {
+        q = q.where('target.resourceId', '==', targetResourceId);
+      }
+      if (fromIso) {
+        q = q.where('occurredAtIso', '>=', fromIso);
+      }
+      if (toIso) {
+        q = q.where('occurredAtIso', '<=', toIso);
+      }
+      q = q.orderBy('occurredAtIso', 'desc').orderBy(FieldPath.documentId(), 'asc');
+
+      if (cursor) {
+        const cursorSnap = await db.collection('auditLogs').doc(cursor).get();
+        if (!cursorSnap.exists || cursorSnap.get('tenantId') !== tenantId) {
+          throw new ProvisioningError('invalid-argument', 'Invalid pagination cursor.');
+        }
+        q = q.startAfter(cursorSnap);
+      }
+
+      const snap = await q.limit(limit + 1).get();
+      const hasMore = snap.docs.length > limit;
+      const pageDocs = hasMore ? snap.docs.slice(0, limit) : snap.docs;
+      const records = pageDocs.map((d) => parseFirestoreAuditDoc(d.id, d.data()));
+      const nextCursor = hasMore && records.length > 0 ? records[records.length - 1].eventId : null;
+      return { records, nextCursor };
+    },
+    getAuditLogById: async (eventId: string) => {
+      const snap = await db.collection('auditLogs').doc(eventId).get();
+      if (!snap.exists) return null;
+      const data = snap.data();
+      return data ? parseFirestoreAuditDoc(snap.id, data) : null;
     },
   };
 }
@@ -1095,6 +1201,36 @@ export const listEmployees = onCall<Partial<ListEmployeesInput>>(
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while listing employee records.');
+    }
+  }
+);
+
+export const listAuditLogs = onCall<Partial<ListAuditLogsInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListAuditLogs(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAuditDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while listing audit logs.');
+    }
+  }
+);
+
+export const getAuditLogDetails = onCall<Partial<GetAuditLogDetailsInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeGetAuditLogDetails(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildAuditDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while loading audit log details.');
     }
   }
 );

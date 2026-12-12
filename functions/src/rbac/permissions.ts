@@ -7,9 +7,11 @@
  */
 
 export type RoleCode =
+  | 'TENANT_OWNER'
   | 'SUPER_ADMIN'
   | 'TENANT_ADMIN'
   | 'HR_ADMIN'
+  | 'HR_EXECUTIVE'
   | 'MANAGER'
   | 'PAYROLL_ADMIN'
   | 'PAYROLL_REVIEWER'
@@ -18,9 +20,11 @@ export type RoleCode =
 export type UserAccountStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
 
 export const SUPPORTED_ROLES: readonly RoleCode[] = [
+  'TENANT_OWNER',
   'SUPER_ADMIN',
   'TENANT_ADMIN',
   'HR_ADMIN',
+  'HR_EXECUTIVE',
   'MANAGER',
   'PAYROLL_ADMIN',
   'PAYROLL_REVIEWER',

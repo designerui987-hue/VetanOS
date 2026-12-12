@@ -46,12 +46,14 @@ function makeLivePrincipal(overrides: Partial<TrustedAuthPrincipal> = {}): Trust
 }
 
 describe('VetanOS TASK 04.1 — Role-Based Access Control (RBAC) Foundation', () => {
-  it('1. Defines all 7 tenant-scoped roles and all 45 explicit action-level permissions across 7 modules', () => {
+  it('1. Defines all 9 tenant-scoped roles and all 45 explicit action-level permissions across 7 modules', () => {
     assert.equal(PROFILE_SUPPORTED_ROLES, SUPPORTED_ROLES);
     assert.deepEqual(SUPPORTED_ROLES, [
+      'TENANT_OWNER',
       'SUPER_ADMIN',
       'TENANT_ADMIN',
       'HR_ADMIN',
+      'HR_EXECUTIVE',
       'MANAGER',
       'PAYROLL_ADMIN',
       'PAYROLL_REVIEWER',
@@ -1116,5 +1118,100 @@ describe('VetanOS TASK 04.1 — Role-Based Access Control (RBAC) Foundation', ()
     assert.equal(liveDataset.leaveRequests.length, 0);
     assert.equal(liveDataset.notifications.length, 0);
     assert.deepEqual(liveDataset.payrollByTenant, {});
+  });
+
+  it('14. Enforces TENANT_OWNER and HR_EXECUTIVE permissions, hierarchy, and platform isolation (TASK 05.4)', () => {
+    const owner = makeLivePrincipal({ uid: 'uid-owner', role: 'TENANT_OWNER', employeeId: 'EMP-OWN' });
+    const superAdmin = makeLivePrincipal({ uid: 'uid-super', role: 'SUPER_ADMIN', employeeId: 'EMP-SUP' });
+    const hrExec = makeLivePrincipal({ uid: 'uid-hrexec', role: 'HR_EXECUTIVE', employeeId: 'EMP-HRE' });
+
+    // TENANT_OWNER has audit log access, tenant settings, and can assign all tenant roles including SUPER_ADMIN
+    assert.equal(
+      authorizeAction(owner, 'administration.view_audit_logs', {
+        tenantId: 'meridian-cloud',
+        environment: 'live',
+      }).allowed,
+      true
+    );
+    assert.equal(
+      authorizeAction(owner, 'administration.assign_roles', {
+        tenantId: 'meridian-cloud',
+        targetRole: 'TENANT_OWNER',
+        environment: 'live',
+      }).allowed,
+      true
+    );
+    assert.equal(
+      authorizeAction(owner, 'administration.assign_roles', {
+        tenantId: 'meridian-cloud',
+        targetRole: 'SUPER_ADMIN',
+        environment: 'live',
+      }).allowed,
+      true
+    );
+
+    // SUPER_ADMIN cannot assign TENANT_OWNER (no upward escalation)
+    const superAssignOwner = authorizeAction(superAdmin, 'administration.assign_roles', {
+      tenantId: 'meridian-cloud',
+      targetRole: 'TENANT_OWNER',
+      environment: 'live',
+    });
+    assert.equal(superAssignOwner.allowed, false);
+    assert.equal(superAssignOwner.reasonCode, 'ROLE_HIERARCHY_DENIED');
+
+    // Cross-tenant TENANT_OWNER is denied
+    assert.equal(
+      authorizeAction(owner, 'administration.view_audit_logs', {
+        tenantId: 'apex-fintech',
+        environment: 'live',
+      }).allowed,
+      false
+    );
+
+    // HR_EXECUTIVE: allowed operational HR permissions, denied provisioning, role assignment, audit logs, payroll, compensation.view_all
+    assert.equal(
+      authorizeAction(hrExec, 'people.view_all', { tenantId: 'meridian-cloud', environment: 'live' }).allowed,
+      true
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'people.create', { tenantId: 'meridian-cloud', environment: 'live' }).allowed,
+      true
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'attendance.review_regularization', {
+        tenantId: 'meridian-cloud',
+        targetEmployeeId: 'emp-002',
+        environment: 'live',
+      }).allowed,
+      true
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'administration.view_users', { tenantId: 'meridian-cloud', environment: 'live' }).allowed,
+      true
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'administration.provision_users', { tenantId: 'meridian-cloud', environment: 'live' }).allowed,
+      false
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'administration.assign_roles', {
+        tenantId: 'meridian-cloud',
+        targetRole: 'EMPLOYEE',
+        environment: 'live',
+      }).allowed,
+      false
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'administration.view_audit_logs', { tenantId: 'meridian-cloud', environment: 'live' }).allowed,
+      false
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'compensation.view_all', { tenantId: 'meridian-cloud', environment: 'live' }).allowed,
+      false
+    );
+    assert.equal(
+      authorizeAction(hrExec, 'payroll.prepare', { tenantId: 'meridian-cloud', environment: 'live' }).allowed,
+      false
+    );
   });
 });

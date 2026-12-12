@@ -153,6 +153,7 @@ const VALID_INPUT: ProvisionEmployeeInput = {
 test('1. Client and Cloud Function role assignment matrices stay strictly aligned', () => {
   assert.deepEqual(CLIENT_ASSIGNABLE_ROLES, FN_ASSIGNABLE_ROLES);
   assert.deepEqual(FN_ASSIGNABLE_ROLES.HR_ADMIN, [
+    'HR_EXECUTIVE',
     'MANAGER',
     'PAYROLL_ADMIN',
     'PAYROLL_REVIEWER',
@@ -160,12 +161,15 @@ test('1. Client and Cloud Function role assignment matrices stay strictly aligne
   ]);
   assert.deepEqual(FN_ASSIGNABLE_ROLES.TENANT_ADMIN, [
     'HR_ADMIN',
+    'HR_EXECUTIVE',
     'MANAGER',
     'PAYROLL_ADMIN',
     'PAYROLL_REVIEWER',
     'EMPLOYEE',
   ]);
-  assert.equal(FN_ASSIGNABLE_ROLES.SUPER_ADMIN.length, 7);
+  assert.equal(FN_ASSIGNABLE_ROLES.SUPER_ADMIN.length, 8);
+  assert.equal(FN_ASSIGNABLE_ROLES.TENANT_OWNER.length, 9);
+  assert.equal(FN_ASSIGNABLE_ROLES.HR_EXECUTIVE.length, 0);
   assert.equal(FN_ASSIGNABLE_ROLES.EMPLOYEE.length, 0);
 });
 

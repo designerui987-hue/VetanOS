@@ -22,9 +22,11 @@ import { SUPPORTED_ROLES, canCallerAssignRole } from '../rbac';
 export { SUPPORTED_ROLES };
 
 export const ROLE_LABELS: Record<RoleCode, string> = {
+  TENANT_OWNER: 'Tenant Owner',
   SUPER_ADMIN: 'Tenant Super Admin',
   TENANT_ADMIN: 'Tenant Admin',
   HR_ADMIN: 'HR Admin',
+  HR_EXECUTIVE: 'HR Executive',
   MANAGER: 'Manager',
   PAYROLL_ADMIN: 'Payroll Admin (Maker)',
   PAYROLL_REVIEWER: 'Payroll Reviewer (Checker)',

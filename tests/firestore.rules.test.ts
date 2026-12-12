@@ -1099,4 +1099,61 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       );
     }
   });
+
+  it('17. Enforces TENANT_OWNER and HR_EXECUTIVE /users rules parity and denies /auditLogs client access', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await adminDb.collection('users').doc('uid-m-owner').set({
+        uid: 'uid-m-owner',
+        email: 'owner@meridiancloud.in',
+        displayName: 'Meridian Owner',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-owner',
+        role: 'TENANT_OWNER',
+        status: 'ACTIVE',
+      });
+      await adminDb.collection('users').doc('uid-m-hrexec').set({
+        uid: 'uid-m-hrexec',
+        email: 'hrexec@meridiancloud.in',
+        displayName: 'Meridian HR Exec',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-hrexec',
+        role: 'HR_EXECUTIVE',
+        status: 'ACTIVE',
+      });
+      await adminDb.collection('auditLogs').doc('audit-1').set({
+        eventType: 'tenant.created',
+        outcome: 'SUCCESS',
+        occurredAtIso: '2026-04-10T00:00:00.000Z',
+        tenantId: 'meridian-cloud',
+      });
+    });
+
+    const ownerDb = testEnv
+      .authenticatedContext('uid-m-owner', {
+        email: 'owner@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+    const hrExecDb = testEnv
+      .authenticatedContext('uid-m-hrexec', {
+        email: 'hrexec@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    // HR_EXECUTIVE cannot write other /users profiles or escalate roles
+    await assertFails(
+      hrExecDb.collection('users').doc('uid-m-emp').update({ role: 'HR_ADMIN' })
+    );
+    // TENANT_OWNER and HR_EXECUTIVE are both denied direct client reads/writes on /auditLogs
+    await assertFails(ownerDb.collection('auditLogs').doc('audit-1').get());
+    await assertFails(hrExecDb.collection('auditLogs').doc('audit-1').get());
+    await assertFails(
+      ownerDb.collection('auditLogs').doc('audit-2').set({
+        eventType: 'fake',
+        tenantId: 'meridian-cloud',
+      })
+    );
+  });
 });

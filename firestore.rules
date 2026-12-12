@@ -249,6 +249,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /invitations/{invitationId} {
+      allow read, write: if false;
+    }
+
     match /attendance/{recordId} {
       allow read, write: if false;
     }

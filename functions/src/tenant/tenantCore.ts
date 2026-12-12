@@ -590,12 +590,18 @@ export async function executeAssignPlatformAdmin(
     typeof authUser.displayName === 'string' ? authUser.displayName.trim() : '';
   const requestedDisplayName =
     typeof rawInput.displayName === 'string' ? rawInput.displayName.trim() : '';
-  const authoritativeDisplayName = (authDisplayName || requestedDisplayName).slice(0, 120);
-  if (!authoritativeDisplayName) {
-    throw new ProvisioningError(
-      'invalid-argument',
-      'Target user must have a display name in Firebase Authentication or a valid display name provided.'
-    );
+
+  let authoritativeDisplayName: string;
+  if (authDisplayName.length > 0) {
+    authoritativeDisplayName = authDisplayName.slice(0, 120);
+  } else {
+    if (!requestedDisplayName || requestedDisplayName.length > 120) {
+      throw new ProvisioningError(
+        'invalid-argument',
+        'Target user has no display name in Firebase Authentication; provide a valid display name (1–120 characters).'
+      );
+    }
+    authoritativeDisplayName = requestedDisplayName;
   }
 
   const nowIso = (deps.now ? deps.now() : new Date()).toISOString();

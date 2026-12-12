@@ -27,6 +27,7 @@ import {
 } from '../functions/src/provisioningCore';
 import { executeAuthorizePayrollTransition } from '../functions/src/payrollAuthorizationCore';
 import { buildDemoRbacPrincipal, buildLiveRbacPrincipal } from '../src/rbac';
+import { SUPPORTED_ROLES as PROFILE_SUPPORTED_ROLES } from '../src/services/userProfileService';
 import { PERSONAS } from '../src/data/vetanosSeed';
 import { resolveInitialDatasetForMode } from '../src/state/useHrmsStore';
 
@@ -46,6 +47,7 @@ function makeLivePrincipal(overrides: Partial<TrustedAuthPrincipal> = {}): Trust
 
 describe('VetanOS TASK 04.1 — Role-Based Access Control (RBAC) Foundation', () => {
   it('1. Defines all 7 tenant-scoped roles and all 45 explicit action-level permissions across 7 modules', () => {
+    assert.equal(PROFILE_SUPPORTED_ROLES, SUPPORTED_ROLES);
     assert.deepEqual(SUPPORTED_ROLES, [
       'SUPER_ADMIN',
       'TENANT_ADMIN',

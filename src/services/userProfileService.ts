@@ -1,4 +1,6 @@
 import {
+  DocumentSnapshot,
+  Firestore,
   QueryConstraint,
   collection,
   doc,
@@ -279,9 +281,13 @@ export async function fetchUserProfile(
   }
 }
 
+export type FirestoreCursorDisplayNameValue = string | number | boolean | null;
+
 export interface UserProfilePageCursor {
-  displayName: string;
   uid: string;
+  displayName?: FirestoreCursorDisplayNameValue;
+  /** Opaque Firestore DocumentSnapshot for lossless `startAfter(snapshot)` across any Firestore field type. */
+  snapshot?: unknown;
 }
 
 export interface ListTenantUserProfilesOptions {
@@ -310,32 +316,166 @@ export function normalizeUserProfilePageSize(rawPageSize?: number): number {
   );
 }
 
+function isValidCursorDisplayNameValue(
+  value: unknown
+): value is FirestoreCursorDisplayNameValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return true;
+  }
+  return false;
+}
+
+function isValidDocumentSnapshotCursor(
+  snapshot: unknown,
+  expectedUid: string,
+  expectedDb?: Firestore
+): boolean {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return false;
+  }
+  if (expectedDb && !(snapshot instanceof DocumentSnapshot)) {
+    return false;
+  }
+  const candidate = snapshot as {
+    id?: unknown;
+    exists?: unknown;
+    data?: unknown;
+    ref?: unknown;
+  };
+  if (
+    typeof candidate.id !== 'string' ||
+    candidate.id !== expectedUid ||
+    typeof candidate.exists !== 'function' ||
+    typeof candidate.data !== 'function'
+  ) {
+    return false;
+  }
+
+  const ref = candidate.ref as
+    | {
+        id?: unknown;
+        path?: unknown;
+        parent?: { id?: unknown } | null;
+        firestore?: unknown;
+      }
+    | undefined;
+  if (!ref || typeof ref !== 'object') {
+    return false;
+  }
+  if (ref.id !== expectedUid || ref.path !== `users/${expectedUid}`) {
+    return false;
+  }
+  if (!ref.parent || typeof ref.parent !== 'object' || ref.parent.id !== 'users') {
+    return false;
+  }
+  if (!ref.firestore || typeof ref.firestore !== 'object') {
+    return false;
+  }
+  if (expectedDb && ref.firestore !== expectedDb) {
+    return false;
+  }
+  return true;
+}
+
+export function validateUserProfilePageCursor(
+  cursor: unknown,
+  expectedDb?: Firestore
+): UserProfilePageCursor {
+  if (!cursor || typeof cursor !== 'object' || Array.isArray(cursor)) {
+    throw new Error('Invalid user profile pagination cursor.');
+  }
+  const candidate = cursor as { displayName?: unknown; uid?: unknown; snapshot?: unknown };
+  const uid = typeof candidate.uid === 'string' ? candidate.uid.trim() : '';
+  if (!uid || !VALID_ID_PATTERN.test(uid)) {
+    throw new Error('Invalid user profile pagination cursor UID.');
+  }
+
+  if (candidate.snapshot !== undefined) {
+    if (!isValidDocumentSnapshotCursor(candidate.snapshot, uid, expectedDb)) {
+      throw new Error('Invalid user profile pagination cursor snapshot.');
+    }
+    if (
+      candidate.displayName !== undefined &&
+      !isValidCursorDisplayNameValue(candidate.displayName)
+    ) {
+      throw new Error('Invalid user profile pagination cursor displayName.');
+    }
+    return {
+      uid,
+      snapshot: candidate.snapshot,
+      ...(candidate.displayName !== undefined ? { displayName: candidate.displayName } : {}),
+    };
+  }
+
+  if (!isValidCursorDisplayNameValue(candidate.displayName)) {
+    throw new Error('Invalid user profile pagination cursor displayName.');
+  }
+  return {
+    displayName: candidate.displayName,
+    uid,
+  };
+}
+
 /**
  * Validates and slices `limit(pageSize + 1)` Firestore user documents into a
  * deterministic, tenant-isolated cursor page ordered alphabetically by `displayName`,
  * then `uid`.
+ *
+ * Uses the raw Firestore `DocumentSnapshot` when available so `startAfter(snapshot)`
+ * preserves exact Firestore ordering across ALL Firestore value types (including
+ * Maps, Arrays, Timestamps, >512-char strings, numbers, booleans, and null),
+ * while falling back to lossless scalar `(displayName, uid)` tuples when no
+ * snapshot handle is supplied.
  */
 export function buildTenantUserProfilePage(
-  docs: ReadonlyArray<{ id: string; data: Record<string, unknown> | undefined }>,
+  docs: ReadonlyArray<{
+    id: string;
+    data: Record<string, unknown> | undefined;
+    snapshot?: unknown;
+  }>,
   tenantId: string,
   pageSize: number
 ): TenantUserProfilesPageResult {
-  const validProfiles: UserProfile[] = [];
-  for (const d of docs) {
+  const examinedDocs = docs.slice(0, pageSize);
+  const profiles: UserProfile[] = [];
+
+  for (const d of examinedDocs) {
     const parsed = validateAndResolveUserProfile(d.id, d.data ?? null);
     if (parsed.profile && parsed.profile.tenantId === tenantId) {
-      validProfiles.push(parsed.profile);
+      profiles.push(parsed.profile);
     }
   }
 
   const hasMore = docs.length > pageSize;
-  const page = validProfiles.slice(0, pageSize);
-  const last = page.length > 0 ? page[page.length - 1] : null;
-  const nextCursor: UserProfilePageCursor | null =
-    hasMore && last ? { displayName: last.displayName, uid: last.uid } : null;
+  const lastExamined = examinedDocs.length > 0 ? examinedDocs[examinedDocs.length - 1] : null;
+  const rawDisplayName = lastExamined?.data?.displayName;
+
+  let nextCursor: UserProfilePageCursor | null = null;
+  if (hasMore && lastExamined) {
+    if (lastExamined.snapshot !== undefined) {
+      if (!isValidDocumentSnapshotCursor(lastExamined.snapshot, lastExamined.id)) {
+        throw new Error('Invalid Firestore DocumentSnapshot cursor encountered.');
+      }
+      nextCursor = {
+        uid: lastExamined.id,
+        snapshot: lastExamined.snapshot,
+        ...(isValidCursorDisplayNameValue(rawDisplayName) ? { displayName: rawDisplayName } : {}),
+      };
+    } else {
+      if (!isValidCursorDisplayNameValue(rawDisplayName)) {
+        throw new Error(
+          'Cannot construct scalar pagination cursor from non-scalar displayName ordering value.'
+        );
+      }
+      nextCursor = { displayName: rawDisplayName, uid: lastExamined.id };
+    }
+  }
 
   return {
-    profiles: page,
+    profiles,
     nextCursor,
     hasMore: nextCursor !== null,
   };
@@ -355,6 +495,12 @@ export async function listTenantUserProfiles(
     throw new Error('A valid tenantId is required to list tenant user profiles.');
   }
 
+  const db = getFirebaseDb();
+  const validatedCursor =
+    options?.cursor !== undefined && options?.cursor !== null
+      ? validateUserProfilePageCursor(options.cursor, db)
+      : null;
+
   const pageSize = normalizeUserProfilePageSize(options?.pageSize);
   const path = 'users';
   try {
@@ -363,17 +509,22 @@ export async function listTenantUserProfiles(
       orderBy('displayName', 'asc'),
       orderBy(documentId(), 'asc'),
     ];
-    if (options?.cursor) {
-      constraints.push(startAfter(options.cursor.displayName, options.cursor.uid));
+    if (validatedCursor) {
+      if (validatedCursor.snapshot !== undefined) {
+        constraints.push(startAfter(validatedCursor.snapshot));
+      } else {
+        constraints.push(startAfter(validatedCursor.displayName, validatedCursor.uid));
+      }
     }
     constraints.push(limit(pageSize + 1));
 
-    const q = query(collection(getFirebaseDb(), 'users'), ...constraints);
+    const q = query(collection(db, 'users'), ...constraints);
     const snap = await getDocs(q);
     return buildTenantUserProfilePage(
       snap.docs.map((d) => ({
         id: d.id,
         data: d.data() as Record<string, unknown>,
+        snapshot: d,
       })),
       cleanTenantId,
       pageSize

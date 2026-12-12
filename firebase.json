@@ -1,7 +1,8 @@
 {
   "firestore": {
     "database": "ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179",
-    "rules": "firestore.rules"
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
   },
   "functions": [
     {

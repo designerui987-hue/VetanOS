@@ -10,6 +10,10 @@ import {
 } from '@firebase/rules-unit-testing';
 import firebase from 'firebase/compat/app';
 import 'firebase/compat/firestore';
+import {
+  UserProfilePageCursor,
+  buildTenantUserProfilePage,
+} from '../src/services/userProfileService';
 
 const PROJECT_ID = 'demo-vetanos-rules';
 const RULES_PATH = resolve(process.cwd(), 'firestore.rules');
@@ -895,5 +899,184 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
         (fulfilled[0] as PromiseFulfilledResult<string>).value
       );
     });
+  });
+
+  it('15. Executes actual /users composite-index cursor pagination query in Firestore Emulator across valid and malformed profiles', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      const now = firebase.firestore.Timestamp.fromDate(new Date('2026-12-12T08:00:00.000Z'));
+
+      // Seed malformed profiles across Firestore type order (null < bool < number < empty string < >512-char string)
+      await db.collection('users').doc('uid-emu-bad-null').set({
+        uid: 'uid-emu-bad-null',
+        email: 'badnull@meridiancloud.in',
+        displayName: null,
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-ebn',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection('users').doc('uid-emu-bad-bool').set({
+        uid: 'uid-emu-bad-bool',
+        email: 'badbool@meridiancloud.in',
+        displayName: true,
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-ebb',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection('users').doc('uid-emu-bad-num').set({
+        uid: 'uid-emu-bad-num',
+        email: 'badnum@meridiancloud.in',
+        displayName: 42,
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-ebnum',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection('users').doc('uid-emu-bad-empty').set({
+        uid: 'uid-emu-bad-empty',
+        email: 'badempty@meridiancloud.in',
+        displayName: '',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-ebe',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection('users').doc('uid-emu-bad-1').set({
+        uid: 'uid-emu-bad-1',
+        email: 'bad1@meridiancloud.in',
+        displayName: 'Aardvark Bad Role',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-eb1',
+        role: 'INVALID_ROLE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection('users').doc('uid-emu-bad-2').set({
+        uid: 'uid-emu-bad-2',
+        email: 'bad2@meridiancloud.in',
+        displayName: 'Aardvark Bad Timestamp',
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-eb2',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: '2026-12-12T08:00:00.000Z',
+        updatedAt: now,
+      });
+      await db.collection('users').doc('uid-emu-bad-long').set({
+        uid: 'uid-emu-bad-long',
+        email: 'badlong@meridiancloud.in',
+        displayName: 'C'.repeat(700),
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-ebl',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.collection('users').doc('uid-emu-bad-map').set({
+        uid: 'uid-emu-bad-map',
+        email: 'badmap@meridiancloud.in',
+        displayName: { malformed: true },
+        tenantId: 'meridian-cloud',
+        employeeId: 'emp-ebm',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Seed 3 valid meridian-cloud profiles + 1 apex-fintech profile
+      for (const [uid, name] of [
+        ['uid-emu-v1', 'Bala Krishnan'],
+        ['uid-emu-v2', 'Bala Krishnan'], // duplicate displayName to verify __name__ tie-breaker
+        ['uid-emu-v3', 'Zoya Khan'],
+      ]) {
+        await db.collection('users').doc(uid).set({
+          uid,
+          email: `${uid}@meridiancloud.in`,
+          displayName: name,
+          tenantId: 'meridian-cloud',
+          employeeId: `emp-${uid}`,
+          role: 'EMPLOYEE',
+          status: 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      await db.collection('users').doc('uid-emu-apex').set({
+        uid: 'uid-emu-apex',
+        email: 'apex@apexfintech.in',
+        displayName: 'Apex Isolated User',
+        tenantId: 'apex-fintech',
+        employeeId: 'emp-apex',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    const hrDb = testEnv
+      .authenticatedContext('uid-m-hr', {
+        email: 'hr@meridiancloud.in',
+        email_verified: true,
+      })
+      .firestore();
+
+    const pageSize = 2;
+    const collectedUids: string[] = [];
+    let cursor: UserProfilePageCursor | null = null;
+    let pages = 0;
+
+    do {
+      let q = hrDb
+        .collection('users')
+        .where('tenantId', '==', 'meridian-cloud')
+        .orderBy('displayName', 'asc')
+        .orderBy(firebase.firestore.FieldPath.documentId(), 'asc');
+      if (cursor) {
+        q =
+          cursor.snapshot !== undefined
+            ? q.startAfter(cursor.snapshot)
+            : q.startAfter(cursor.displayName, cursor.uid);
+      }
+      const snap = await q.limit(pageSize + 1).get();
+      const page = buildTenantUserProfilePage(
+        snap.docs.map((d) => ({
+          id: d.id,
+          data: d.data() as Record<string, unknown>,
+          snapshot: d,
+        })),
+        'meridian-cloud',
+        pageSize
+      );
+      pages++;
+      for (const p of page.profiles) {
+        assert.equal(p.tenantId, 'meridian-cloud');
+        assert.equal(collectedUids.includes(p.uid), false);
+        collectedUids.push(p.uid);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    // Must have traversed past the invalid-only first page and retrieved all valid meridian-cloud users
+    assert.ok(pages >= 2);
+    assert.ok(collectedUids.includes('uid-emu-v1'));
+    assert.ok(collectedUids.includes('uid-emu-v2'));
+    assert.ok(collectedUids.includes('uid-emu-v3'));
+    assert.equal(collectedUids.includes('uid-emu-apex'), false);
+    assert.equal(collectedUids.includes('uid-emu-bad-1'), false);
+    assert.equal(collectedUids.includes('uid-emu-bad-2'), false);
   });
 });

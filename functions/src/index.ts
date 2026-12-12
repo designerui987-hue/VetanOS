@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import {
+  FieldPath,
   FieldValue,
   Query,
   QueryDocumentSnapshot,
@@ -50,6 +51,7 @@ import {
 import type {
   AssignPlatformAdminInput,
   CreateTenantInput,
+  ListTenantsMetadataInput,
   PlatformAdminRecord,
   TenantRecord,
   UpdateTenantStatusInput,
@@ -173,14 +175,43 @@ async function writeAuditEventToFirestore(event: AuditEventRecord): Promise<void
 
 function buildTenantDeps(): TenantCoreDependencies {
   const db = getNamedFirestore();
+  const adminAuth = getAuth(getAdminApp());
   return {
     getPlatformAdmin: fetchStoredPlatformAdmin,
+    getAuthUserByUid: async (uid: string) => {
+      try {
+        const userRecord = await adminAuth.getUser(uid);
+        return {
+          uid: userRecord.uid,
+          email: userRecord.email ?? null,
+          emailVerified: userRecord.emailVerified === true,
+          disabled: userRecord.disabled === true,
+          displayName: userRecord.displayName ?? null,
+        };
+      } catch (err: unknown) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/user-not-found') {
+          return null;
+        }
+        throw err;
+      }
+    },
     getTenantById: fetchStoredTenantRecord,
-    listTenants: async (maxLimit: number) => {
-      const snap = await db.collection('tenants').limit(maxLimit).get();
-      return snap.docs
-        .map((d) => parseFirestoreTenantDoc(d.id, d.data()))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    listTenants: async ({ limit, cursor }) => {
+      let q: Query = db.collection('tenants').orderBy(FieldPath.documentId());
+      if (cursor) {
+        q = q.startAfter(cursor);
+      }
+      const snap = await q.limit(limit + 1).get();
+      const hasMore = snap.docs.length > limit;
+      const pageDocs = hasMore ? snap.docs.slice(0, limit) : snap.docs;
+      const tenants = pageDocs.map((d) => parseFirestoreTenantDoc(d.id, d.data()));
+      const nextCursor =
+        hasMore && tenants.length > 0 ? tenants[tenants.length - 1].tenantId : null;
+      return { tenants, nextCursor };
     },
     runTenantTransaction: async (fn) =>
       db.runTransaction(async (tx) =>
@@ -191,12 +222,18 @@ function buildTenantDeps(): TenantCoreDependencies {
             const data = snap.data();
             return data ? parseFirestoreTenantDoc(snap.id, data) : null;
           },
-          setTenant: async (tenant: TenantRecord) => {
-            tx.set(db.collection('tenants').doc(tenant.tenantId), {
+          setTenant: async (tenant: TenantRecord, options?: { createOnly?: boolean }) => {
+            const ref = db.collection('tenants').doc(tenant.tenantId);
+            const payload = {
               ...tenant,
               createdAt: Timestamp.fromDate(new Date(tenant.createdAt)),
               updatedAt: FieldValue.serverTimestamp(),
-            });
+            };
+            if (options?.createOnly) {
+              tx.create(ref, payload);
+            } else {
+              tx.set(ref, payload);
+            }
           },
           getPlatformAdmin: async (uid: string) => {
             const snap = await tx.get(db.collection('platformAdmins').doc(uid));
@@ -802,14 +839,14 @@ export const updateTenantStatus = onCall<Partial<UpdateTenantStatusInput>>(
   }
 );
 
-export const listTenantsMetadata = onCall<{ limit?: number }>(
+export const listTenantsMetadata = onCall<Partial<ListTenantsMetadataInput>>(
   { region: 'us-central1' },
   async (request) => {
     try {
       return await executeListTenantsMetadata(
         extractCallerAuth(request.auth),
         buildTenantDeps(),
-        request.data?.limit
+        request.data
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while listing tenant metadata.');

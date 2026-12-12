@@ -3,9 +3,12 @@ import { AuditEventRecord, createSafeAuditEvent } from '../rbac/auditEvents';
 import {
   AssignPlatformAdminInput,
   CreateTenantInput,
+  ListTenantsMetadataInput,
+  ListTenantsMetadataResult,
   PlatformAdminRecord,
   PlatformPermission,
   PlatformRole,
+  PlatformTargetAuthUser,
   TenantRecord,
   TenantStatus,
   UpdateTenantStatusInput,
@@ -43,6 +46,9 @@ const RESERVED_TENANT_IDS = new Set([
   'undefined',
 ]);
 
+const DEFAULT_TENANT_PAGE_SIZE = 30;
+const MAX_TENANT_PAGE_SIZE = 100;
+
 export const PLATFORM_ROLE_PERMISSIONS: Readonly<
   Record<PlatformRole, readonly PlatformPermission[]>
 > = {
@@ -51,12 +57,8 @@ export const PLATFORM_ROLE_PERMISSIONS: Readonly<
     'platform.tenants.update_status',
     'platform.tenants.view_metadata',
     'platform.admins.manage',
-    'platform.audit.view_metadata',
   ],
-  PLATFORM_SUPPORT: [
-    'platform.tenants.view_metadata',
-    'platform.audit.view_metadata',
-  ],
+  PLATFORM_SUPPORT: ['platform.tenants.view_metadata'],
 };
 
 export const ALLOWED_TENANT_STATUS_TRANSITIONS: Readonly<
@@ -77,17 +79,21 @@ export interface PlatformCallerAuthContext {
 
 export interface TenantCoreDependencies {
   getPlatformAdmin: (uid: string) => Promise<PlatformAdminRecord | null>;
+  getAuthUserByUid: (uid: string) => Promise<PlatformTargetAuthUser | null>;
   getTenantById: (tenantId: string) => Promise<TenantRecord | null>;
   runTenantTransaction: <T>(
     fn: (tx: {
       getTenant: (tenantId: string) => Promise<TenantRecord | null>;
-      setTenant: (tenant: TenantRecord) => Promise<void>;
+      setTenant: (tenant: TenantRecord, options?: { createOnly?: boolean }) => Promise<void>;
       getPlatformAdmin: (uid: string) => Promise<PlatformAdminRecord | null>;
       setPlatformAdmin: (admin: PlatformAdminRecord) => Promise<void>;
       writeAuditEvent: (event: AuditEventRecord) => Promise<void>;
     }) => Promise<T>
   ) => Promise<T>;
-  listTenants?: (limit: number) => Promise<TenantRecord[]>;
+  listTenants?: (params: {
+    limit: number;
+    cursor?: string | null;
+  }) => Promise<ListTenantsMetadataResult>;
   now?: () => Date;
 }
 
@@ -321,7 +327,7 @@ export async function executeCreateTenant(
       updatedByUid: admin.uid,
     };
 
-    await tx.setTenant(tenant);
+    await tx.setTenant(tenant, { createOnly: true });
     await tx.writeAuditEvent(
       createSafeAuditEvent({
         eventType: 'tenant.created',
@@ -435,25 +441,47 @@ export async function executeUpdateTenantStatus(
 }
 
 /**
- * Lists non-PII tenant metadata for `PLATFORM_SUPER_ADMIN` or `PLATFORM_SUPPORT`.
+ * Lists non-PII tenant metadata with bounded cursor pagination for
+ * `PLATFORM_SUPER_ADMIN` or `PLATFORM_SUPPORT`.
  */
 export async function executeListTenantsMetadata(
   callerAuth: PlatformCallerAuthContext | null | undefined,
   deps: TenantCoreDependencies,
-  limit = 50
-): Promise<TenantRecord[]> {
+  rawInput?: Partial<ListTenantsMetadataInput> | null
+): Promise<ListTenantsMetadataResult> {
   await verifyPlatformAdminCaller(
     callerAuth,
     deps.getPlatformAdmin,
     'platform.tenants.view_metadata'
   );
-  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
-  return deps.listTenants ? deps.listTenants(safeLimit) : [];
+
+  const rawPageSize =
+    rawInput && typeof rawInput.pageSize === 'number'
+      ? Math.floor(rawInput.pageSize)
+      : DEFAULT_TENANT_PAGE_SIZE;
+  const limit = Math.max(
+    1,
+    Math.min(
+      MAX_TENANT_PAGE_SIZE,
+      Number.isFinite(rawPageSize) ? rawPageSize : DEFAULT_TENANT_PAGE_SIZE
+    )
+  );
+
+  let cursor: string | null = null;
+  if (rawInput?.cursor !== undefined && rawInput.cursor !== null && rawInput.cursor !== '') {
+    cursor = validateTenantId(rawInput.cursor);
+  }
+
+  if (!deps.listTenants) {
+    return { tenants: [], nextCursor: null };
+  }
+  return deps.listTenants({ limit, cursor });
 }
 
 /**
  * Assigns or updates a platform administrator record in `/platformAdmins/{uid}`.
  * Restricted strictly to an already-active `PLATFORM_SUPER_ADMIN`.
+ * Verifies the target user directly against Firebase Authentication (`getAuthUserByUid`).
  * Prevents self-demotion or self-deactivation.
  */
 export async function executeAssignPlatformAdmin(
@@ -476,20 +504,6 @@ export async function executeAssignPlatformAdmin(
     throw new ProvisioningError('invalid-argument', 'Valid targetUid is required.');
   }
 
-  const email = typeof rawInput.email === 'string' ? normalizeEmail(rawInput.email) : '';
-  if (!email || !BASIC_EMAIL_PATTERN.test(email)) {
-    throw new ProvisioningError('invalid-argument', 'Valid email is required.');
-  }
-
-  const displayName =
-    typeof rawInput.displayName === 'string' ? rawInput.displayName.trim() : '';
-  if (!displayName || displayName.length > 120) {
-    throw new ProvisioningError(
-      'invalid-argument',
-      'Display name must be between 1 and 120 characters.'
-    );
-  }
-
   const platformRole = rawInput.platformRole;
   if (!isPlatformRole(platformRole)) {
     throw new ProvisioningError('invalid-argument', 'Invalid platform role.');
@@ -507,14 +521,74 @@ export async function executeAssignPlatformAdmin(
     );
   }
 
+  // Authoritative Firebase Admin Auth verification of the target user
+  const authUser = await deps.getAuthUserByUid(targetUid);
+  if (!authUser) {
+    throw new ProvisioningError(
+      'not-found',
+      'Target Firebase Authentication user does not exist.'
+    );
+  }
+
+  if (authUser.uid !== targetUid) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'Target Firebase Authentication UID mismatch.'
+    );
+  }
+
+  if (authUser.disabled) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'Target Firebase Authentication account is disabled and cannot be assigned platform privileges.'
+    );
+  }
+
+  if (!authUser.emailVerified) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'Target Firebase Authentication email must be verified before assigning platform privileges.'
+    );
+  }
+
+  const authEmail =
+    typeof authUser.email === 'string' ? normalizeEmail(authUser.email) : '';
+  if (!authEmail || !BASIC_EMAIL_PATTERN.test(authEmail)) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'Target Firebase Authentication account is missing a valid email address.'
+    );
+  }
+
+  if (typeof rawInput.email === 'string' && rawInput.email.trim().length > 0) {
+    if (normalizeEmail(rawInput.email) !== authEmail) {
+      throw new ProvisioningError(
+        'invalid-argument',
+        'Requested email does not match the verified Firebase Authentication account email.'
+      );
+    }
+  }
+
+  const authDisplayName =
+    typeof authUser.displayName === 'string' ? authUser.displayName.trim() : '';
+  const requestedDisplayName =
+    typeof rawInput.displayName === 'string' ? rawInput.displayName.trim() : '';
+  const authoritativeDisplayName = (authDisplayName || requestedDisplayName).slice(0, 120);
+  if (!authoritativeDisplayName) {
+    throw new ProvisioningError(
+      'invalid-argument',
+      'Target user must have a display name in Firebase Authentication or a valid display name provided.'
+    );
+  }
+
   const nowIso = (deps.now ? deps.now() : new Date()).toISOString();
 
   return deps.runTenantTransaction(async (tx) => {
     const existing = await tx.getPlatformAdmin(targetUid);
     const record: PlatformAdminRecord = {
-      uid: targetUid,
-      email,
-      displayName,
+      uid: authUser.uid,
+      email: authEmail,
+      displayName: authoritativeDisplayName,
       platformRole,
       status,
       createdAt: existing?.createdAt ?? nowIso,
@@ -536,7 +610,7 @@ export async function executeAssignPlatformAdmin(
         },
         target: {
           resourceType: 'platform_admin',
-          resourceId: targetUid,
+          resourceId: authUser.uid,
           tenantId: 'platform',
         },
         metadata: {

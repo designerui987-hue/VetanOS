@@ -36,8 +36,25 @@ export type PlatformPermission =
   | 'platform.tenants.create'
   | 'platform.tenants.update_status'
   | 'platform.tenants.view_metadata'
-  | 'platform.admins.manage'
-  | 'platform.audit.view_metadata';
+  | 'platform.admins.manage';
+
+export interface PlatformTargetAuthUser {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  disabled: boolean;
+  displayName: string | null;
+}
+
+export interface ListTenantsMetadataInput {
+  pageSize?: number;
+  cursor?: string | null;
+}
+
+export interface ListTenantsMetadataResult {
+  tenants: TenantRecord[];
+  nextCursor: string | null;
+}
 
 export interface TenantRecord {
   tenantId: string;
@@ -82,8 +99,8 @@ export interface UpdateTenantStatusInput {
 
 export interface AssignPlatformAdminInput {
   targetUid: string;
-  email: string;
-  displayName: string;
+  email?: string;
+  displayName?: string;
   platformRole: PlatformRole;
   status?: PlatformAdminStatus;
 }

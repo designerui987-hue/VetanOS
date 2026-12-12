@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
@@ -853,5 +854,46 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
         })
       );
     }
+  });
+
+  it('14. Enforces atomic Firestore transaction uniqueness on concurrent duplicate tenant creation in Emulator', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      const tenantRef = db.collection('tenants').doc('concurrent-co');
+
+      const createOnce = (name: string) =>
+        db.runTransaction(async (tx) => {
+          const snap = await tx.get(tenantRef);
+          if (snap.exists) {
+            throw new Error('already-exists');
+          }
+          tx.set(tenantRef, {
+            tenantId: 'concurrent-co',
+            name,
+            status: 'ACTIVE',
+            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          });
+          return name;
+        });
+
+      const results = await Promise.allSettled([
+        createOnce('Concurrent Co Alpha'),
+        createOnce('Concurrent Co Beta'),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+      assert.equal(fulfilled.length, 1);
+      assert.equal(rejected.length, 1);
+      assert.match(String((rejected[0] as PromiseRejectedResult).reason), /already-exists/i);
+
+      const finalSnap = await tenantRef.get();
+      assert.equal(finalSnap.exists, true);
+      assert.equal(
+        finalSnap.get('name'),
+        (fulfilled[0] as PromiseFulfilledResult<string>).value
+      );
+    });
   });
 });

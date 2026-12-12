@@ -3,22 +3,54 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useRef } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { LandingPage } from './components/LandingPage';
-import { LiveWorkspacePlaceholder } from './components/LiveWorkspacePlaceholder';
-import { LiveAttendanceView } from './components/live/LiveAttendanceView';
-import { LiveDashboardView } from './components/live/LiveDashboardView';
-import { LivePeopleView } from './components/live/LivePeopleView';
 import { LoginView } from './components/LoginView';
-import { WorkspaceShell } from './components/WorkspaceShell';
-import { AttendanceModule } from './components/modules/AttendanceModule';
-import { DashboardModule } from './components/modules/DashboardModule';
-import { LeaveModule } from './components/modules/LeaveModule';
-import { PeopleModule } from './components/modules/PeopleModule';
-import { PayrollModule } from './components/modules/PayrollModule';
 import { useAuth } from './context/AuthContext';
 import { WorkspaceModule, useHrmsStore } from './state/useHrmsStore';
+
+const WorkspaceShell = lazy(() =>
+  import('./components/WorkspaceShell').then((m) => ({ default: m.WorkspaceShell }))
+);
+const LiveWorkspacePlaceholder = lazy(() =>
+  import('./components/LiveWorkspacePlaceholder').then((m) => ({
+    default: m.LiveWorkspacePlaceholder,
+  }))
+);
+const LiveAttendanceView = lazy(() =>
+  import('./components/live/LiveAttendanceView').then((m) => ({ default: m.LiveAttendanceView }))
+);
+const LiveDashboardView = lazy(() =>
+  import('./components/live/LiveDashboardView').then((m) => ({ default: m.LiveDashboardView }))
+);
+const LivePeopleView = lazy(() =>
+  import('./components/live/LivePeopleView').then((m) => ({ default: m.LivePeopleView }))
+);
+const AttendanceModule = lazy(() =>
+  import('./components/modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
+);
+const DashboardModule = lazy(() =>
+  import('./components/modules/DashboardModule').then((m) => ({ default: m.DashboardModule }))
+);
+const LeaveModule = lazy(() =>
+  import('./components/modules/LeaveModule').then((m) => ({ default: m.LeaveModule }))
+);
+const PeopleModule = lazy(() =>
+  import('./components/modules/PeopleModule').then((m) => ({ default: m.PeopleModule }))
+);
+const PayrollModule = lazy(() =>
+  import('./components/modules/PayrollModule').then((m) => ({ default: m.PayrollModule }))
+);
+
+function ModuleLoadingFallback() {
+  return (
+    <div className="min-h-[260px] flex items-center justify-center gap-3 text-[13.5px] text-[#7b7f8a]">
+      <Loader2 className="w-4 h-4 animate-spin text-[#2b8bf2]" />
+      <span>Loading VetanOS module...</span>
+    </div>
+  );
+}
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -168,47 +200,51 @@ function VetanOSAppContent() {
   }
 
   return (
-    <WorkspaceShell
-      store={store}
-      onSignOut={() => void handleSignOut()}
-      onExitDemo={handleExitDemo}
-    >
-      {auth.access.mode === 'live' && auth.userProfile ? (
-        <>
-          {store.activeModule === 'dashboard' && (
-            <LiveDashboardView
-              userProfile={auth.userProfile}
-              onNavigate={store.setActiveModule}
-            />
+    <Suspense fallback={<ModuleLoadingFallback />}>
+      <WorkspaceShell
+        store={store}
+        onSignOut={() => void handleSignOut()}
+        onExitDemo={handleExitDemo}
+      >
+        <Suspense fallback={<ModuleLoadingFallback />}>
+          {auth.access.mode === 'live' && auth.userProfile ? (
+            <>
+              {store.activeModule === 'dashboard' && (
+                <LiveDashboardView
+                  userProfile={auth.userProfile}
+                  onNavigate={store.setActiveModule}
+                />
+              )}
+              {store.activeModule === 'people' && (
+                <LivePeopleView
+                  userProfile={auth.userProfile}
+                  onNavigate={store.setActiveModule}
+                />
+              )}
+              {store.activeModule === 'attendance' && (
+                <LiveAttendanceView userProfile={auth.userProfile} />
+              )}
+              {store.activeModule !== 'dashboard' &&
+                store.activeModule !== 'people' &&
+                store.activeModule !== 'attendance' && (
+                  <LiveWorkspacePlaceholder
+                    activeModule={store.activeModule}
+                    userProfile={auth.userProfile}
+                  />
+                )}
+            </>
+          ) : (
+            <>
+              {store.activeModule === 'dashboard' && <DashboardModule store={store} />}
+              {store.activeModule === 'people' && <PeopleModule store={store} />}
+              {store.activeModule === 'attendance' && <AttendanceModule store={store} />}
+              {store.activeModule === 'leave' && <LeaveModule store={store} />}
+              {store.activeModule === 'payroll' && <PayrollModule store={store} />}
+            </>
           )}
-          {store.activeModule === 'people' && (
-            <LivePeopleView
-              userProfile={auth.userProfile}
-              onNavigate={store.setActiveModule}
-            />
-          )}
-          {store.activeModule === 'attendance' && (
-            <LiveAttendanceView userProfile={auth.userProfile} />
-          )}
-          {store.activeModule !== 'dashboard' &&
-            store.activeModule !== 'people' &&
-            store.activeModule !== 'attendance' && (
-              <LiveWorkspacePlaceholder
-                activeModule={store.activeModule}
-                userProfile={auth.userProfile}
-              />
-            )}
-        </>
-      ) : (
-        <>
-          {store.activeModule === 'dashboard' && <DashboardModule store={store} />}
-          {store.activeModule === 'people' && <PeopleModule store={store} />}
-          {store.activeModule === 'attendance' && <AttendanceModule store={store} />}
-          {store.activeModule === 'leave' && <LeaveModule store={store} />}
-          {store.activeModule === 'payroll' && <PayrollModule store={store} />}
-        </>
-      )}
-    </WorkspaceShell>
+        </Suspense>
+      </WorkspaceShell>
+    </Suspense>
   );
 }
 

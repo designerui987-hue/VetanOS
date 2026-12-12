@@ -233,7 +233,10 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
         pageSize: 30,
         cursor: nextCursor,
       });
-      setRecords((prev) => [...prev, ...res.records]);
+      setRecords((prev) => {
+        const seen = new Set(prev.map((r) => r.attendanceId));
+        return [...prev, ...res.records.filter((r) => !seen.has(r.attendanceId))];
+      });
       setNextCursor(res.nextCursor);
     } catch (err) {
       const classified = classifyAttendanceCallableError(err, 'listAttendanceRecords');
@@ -253,7 +256,10 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
         pageSize: 30,
         cursor: correctionsNextCursor,
       });
-      setCorrections((prev) => [...prev, ...res.corrections]);
+      setCorrections((prev) => {
+        const seen = new Set(prev.map((c) => c.correctionId));
+        return [...prev, ...res.corrections.filter((c) => !seen.has(c.correctionId))];
+      });
       setCorrectionsNextCursor(res.nextCursor);
     } catch (err) {
       const classified = classifyAttendanceCallableError(err, 'listAttendanceCorrections');

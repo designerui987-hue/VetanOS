@@ -450,22 +450,24 @@ function buildAttendanceDeps(): AttendanceCoreDependencies {
     getTenantById: fetchStoredTenantRecord,
     /**
      * Resolves verified reporting relationships strictly from server-owned `/employees`
-     * documents (never client-supplied IDs). Returns `[]` safely when `/employees` has
-     * not yet been populated for the tenant.
+     * documents (never client-supplied IDs) using bounded batch traversal (no 200-doc cap).
+     * Returns `[]` safely when `/employees` has not yet been populated for the tenant.
      */
     getDirectReportEmployeeIds: async (tenantId: string, managerEmployeeId: string) => {
-      const snap = await db
+      const q: Query = db
         .collection('employees')
         .where('tenantId', '==', tenantId)
-        .where('managerId', '==', managerEmployeeId)
-        .limit(200)
-        .get();
-      return snap.docs
-        .map((d) => {
-          const empId = d.get('employeeId');
-          return typeof empId === 'string' && empId.trim() ? empId.trim() : d.id;
-        })
-        .filter(Boolean);
+        .where('managerId', '==', managerEmployeeId);
+      const docs = await fetchAllMatchingDocs(q, 500);
+      const uniqueIds = new Set<string>();
+      for (const d of docs) {
+        const empId = d.get('employeeId');
+        const resolved = typeof empId === 'string' && empId.trim() ? empId.trim() : d.id;
+        if (resolved) {
+          uniqueIds.add(resolved);
+        }
+      }
+      return Array.from(uniqueIds).sort((a, b) => a.localeCompare(b));
     },
     isTeamHierarchyReady: async (tenantId: string) => {
       const snap = await db

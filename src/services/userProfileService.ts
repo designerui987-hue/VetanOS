@@ -17,17 +17,9 @@ import {
 } from 'firebase/firestore';
 import { LEGAL_ENTITIES, Persona, RoleCode, TenantId } from '../data/vetanosSeed';
 import { OperationType, getFirebaseDb, handleFirestoreError } from '../lib/firebase';
-import { canCallerAssignRole } from '../rbac';
+import { SUPPORTED_ROLES, canCallerAssignRole } from '../rbac';
 
-export const SUPPORTED_ROLES: readonly RoleCode[] = [
-  'SUPER_ADMIN',
-  'TENANT_ADMIN',
-  'HR_ADMIN',
-  'MANAGER',
-  'PAYROLL_ADMIN',
-  'PAYROLL_REVIEWER',
-  'EMPLOYEE',
-] as const;
+export { SUPPORTED_ROLES };
 
 export const ROLE_LABELS: Record<RoleCode, string> = {
   SUPER_ADMIN: 'Tenant Super Admin',

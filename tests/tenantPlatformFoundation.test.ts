@@ -798,5 +798,46 @@ describe('VetanOS TASK 05.1 — Tenant Foundation & Platform Boundary', () => {
         ),
       (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
     );
+
+    // FIX 2: When Auth displayName is missing/empty, caller displayName is strictly validated (1-120 chars)
+    h.authUsers.set('plat-no-name', {
+      uid: 'plat-no-name',
+      email: 'noname@vetanos.io',
+      emailVerified: true,
+      disabled: false,
+      displayName: null,
+    });
+    await assert.rejects(
+      () =>
+        executeAssignPlatformAdmin(
+          superAuth,
+          { targetUid: 'plat-no-name', platformRole: 'PLATFORM_SUPPORT' },
+          h.tenantDeps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'invalid-argument'
+    );
+    await assert.rejects(
+      () =>
+        executeAssignPlatformAdmin(
+          superAuth,
+          {
+            targetUid: 'plat-no-name',
+            displayName: 'X'.repeat(121),
+            platformRole: 'PLATFORM_SUPPORT',
+          },
+          h.tenantDeps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'invalid-argument'
+    );
+    const fallbackAssigned = await executeAssignPlatformAdmin(
+      superAuth,
+      {
+        targetUid: 'plat-no-name',
+        displayName: 'Validated Fallback Admin',
+        platformRole: 'PLATFORM_SUPPORT',
+      },
+      h.tenantDeps
+    );
+    assert.equal(fallbackAssigned.displayName, 'Validated Fallback Admin');
   });
 });

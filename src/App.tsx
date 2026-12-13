@@ -42,6 +42,49 @@ const PeopleModule = lazy(() =>
 const PayrollModule = lazy(() =>
   import('./components/modules/PayrollModule').then((m) => ({ default: m.PayrollModule }))
 );
+const OrganizationModule = lazy(() =>
+  import('./components/modules/OrganizationModule').then((m) => ({
+    default: m.OrganizationModule,
+  }))
+);
+const RecruitmentModule = lazy(() =>
+  import('./components/modules/RecruitmentModule').then((m) => ({
+    default: m.RecruitmentModule,
+  }))
+);
+const OnboardingModule = lazy(() =>
+  import('./components/modules/OnboardingModule').then((m) => ({
+    default: m.OnboardingModule,
+  }))
+);
+const PerformanceModule = lazy(() =>
+  import('./components/modules/PerformanceModule').then((m) => ({
+    default: m.PerformanceModule,
+  }))
+);
+const ExpensesModule = lazy(() =>
+  import('./components/modules/ExpensesModule').then((m) => ({
+    default: m.ExpensesModule,
+  }))
+);
+const AssetsModule = lazy(() =>
+  import('./components/modules/AssetsModule').then((m) => ({ default: m.AssetsModule }))
+);
+const DocumentsModule = lazy(() =>
+  import('./components/modules/DocumentsModule').then((m) => ({
+    default: m.DocumentsModule,
+  }))
+);
+const ReportsModule = lazy(() =>
+  import('./components/modules/ReportsModule').then((m) => ({
+    default: m.ReportsModule,
+  }))
+);
+const SettingsModule = lazy(() =>
+  import('./components/modules/SettingsModule').then((m) => ({
+    default: m.SettingsModule,
+  }))
+);
 
 function ModuleLoadingFallback() {
   return (
@@ -240,6 +283,15 @@ function VetanOSAppContent() {
               {store.activeModule === 'attendance' && <AttendanceModule store={store} />}
               {store.activeModule === 'leave' && <LeaveModule store={store} />}
               {store.activeModule === 'payroll' && <PayrollModule store={store} />}
+              {store.activeModule === 'organization' && <OrganizationModule store={store} />}
+              {store.activeModule === 'recruitment' && <RecruitmentModule store={store} />}
+              {store.activeModule === 'onboarding' && <OnboardingModule store={store} />}
+              {store.activeModule === 'performance' && <PerformanceModule store={store} />}
+              {store.activeModule === 'expenses' && <ExpensesModule store={store} />}
+              {store.activeModule === 'assets' && <AssetsModule store={store} />}
+              {store.activeModule === 'documents' && <DocumentsModule store={store} />}
+              {store.activeModule === 'reports' && <ReportsModule store={store} />}
+              {store.activeModule === 'settings' && <SettingsModule store={store} />}
             </>
           )}
         </Suspense>

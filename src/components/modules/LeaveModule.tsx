@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Check, Plus, X } from 'lucide-react';
 import { ApprovalStatus, LeaveTypeCode, PUBLIC_HOLIDAYS } from '../../data/vetanosSeed';
+import { DEMO_HOLIDAYS, type DemoHoliday } from '../../demo/demoSeedExpanded';
 import { HrmsStore, addDaysIsoIst } from '../../state/useHrmsStore';
 import {
+  DataTable,
   EmptyState,
   KpiStrip,
   ModalDialog,
   PageHeader,
   SegmentedControl,
   StatusLabel,
+  type DataTableColumn,
 } from '../ui';
 
 interface LeaveModuleProps {
@@ -382,6 +385,36 @@ export function LeaveModule({ store }: LeaveModuleProps) {
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Holiday Calendar (Demo Preview) */}
+      <div className="space-y-3 pt-2">
+        <div className="flex items-center gap-2">
+          <CalendarDays className="w-4 h-4 text-[#2b8bf2]" />
+          <h3 className="text-[15px] font-medium text-[#14161c] m-0">
+            2026 Holiday Calendar ({DEMO_HOLIDAYS.length} holidays)
+          </h3>
+        </div>
+        <DataTable<DemoHoliday>
+          rows={DEMO_HOLIDAYS}
+          getRowKey={(h) => h.id}
+          columns={[
+            {
+              key: 'date',
+              header: 'Date',
+              render: (h) => <span className="tabular-nums font-medium text-[#14161c]">{h.date}</span>,
+            },
+            { key: 'name', header: 'Holiday', render: (h) => h.name },
+            {
+              key: 'type',
+              header: 'Type',
+              render: (h) => (
+                <StatusLabel tone={h.type === 'NATIONAL' ? 'ok' : 'muted'}>{h.type}</StatusLabel>
+              ),
+            },
+            { key: 'loc', header: 'Applicable Locations', render: (h) => h.locations },
+          ]}
+        />
       </div>
 
       {/* Apply Leave Modal */}

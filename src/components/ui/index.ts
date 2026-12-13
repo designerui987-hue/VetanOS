@@ -1,3 +1,5 @@
+export { DataTable } from './DataTable';
+export type { DataTableColumn } from './DataTable';
 export { EmptyState } from './EmptyState';
 export { KpiStrip } from './KpiStrip';
 export type { KpiItem } from './KpiStrip';
@@ -9,3 +11,5 @@ export type { SegmentedOption } from './SegmentedControl';
 export { SlideOverDrawer } from './SlideOverDrawer';
 export { StatusLabel } from './StatusLabel';
 export type { StatusTone } from './StatusLabel';
+export { BarChartCard, DonutChartCard } from './SvgCharts';
+export type { BarChartDatum, DonutSlice } from './SvgCharts';

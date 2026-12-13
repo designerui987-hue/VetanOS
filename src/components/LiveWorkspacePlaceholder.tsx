@@ -11,7 +11,7 @@ import {
 import { useRbac } from '../hooks/useRbac';
 import { ALL_PERMISSIONS, RBAC_MODULES, RbacModule } from '../rbac';
 import { ROLE_LABELS, UserProfile } from '../services/userProfileService';
-import { WorkspaceModule } from '../state/useHrmsStore';
+import { isDemoOnlyModule, type WorkspaceModule } from '../state/useHrmsStore';
 import { AccountSecurityPanel } from './AccountSecurityPanel';
 import { HrAccountManagementPanel } from './HrAccountManagementPanel';
 import { PageHeader } from './ui';
@@ -23,14 +23,16 @@ interface LiveWorkspacePlaceholderProps {
 
 type LiveTab = 'status' | 'accounts' | 'security';
 
-const MODULE_META: Record<
-  WorkspaceModule,
-  {
-    eyebrow: string;
-    title: string;
-    collectionStatus: string;
-    summary: string;
-  }
+const MODULE_META: Partial<
+  Record<
+    WorkspaceModule,
+    {
+      eyebrow: string;
+      title: string;
+      collectionStatus: string;
+      summary: string;
+    }
+  >
 > = {
   dashboard: {
     eyebrow: 'Workspace Overview · Live Firebase Session',
@@ -126,12 +128,14 @@ export function LiveWorkspacePlaceholder({
     rbac.canAccessModule('administration') &&
     (rbac.can('administration.provision_users', { tenantId: userProfile.tenantId }) ||
       rbac.can('administration.view_users', { tenantId: userProfile.tenantId }));
-  const canAccessActiveModule = rbac.canAccessModule(activeModule);
+  const canAccessActiveModule = isDemoOnlyModule(activeModule)
+    ? false
+    : rbac.canAccessModule(activeModule);
 
   const [activeTab, setActiveTab] = useState<LiveTab>(
     activeModule === 'people' && canAccessAdmin ? 'accounts' : 'status'
   );
-  const meta = MODULE_META[activeModule];
+  const meta = MODULE_META[activeModule] ?? MODULE_META.dashboard!;
 
   // Ensure users without administration permissions cannot view HR account controls
   const effectiveTab: LiveTab = activeTab === 'accounts' && !canAccessAdmin ? 'status' : activeTab;

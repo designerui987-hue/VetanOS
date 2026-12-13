@@ -71,7 +71,7 @@ export function KpiStrip({ items, columns = 4, compact = false }: KpiStripProps)
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`${cellClass} hover:bg-[#fafbfc] transition-colors cursor-pointer`}
+              className={`${cellClass} bg-white hover:bg-[#f5f8fd] transition-colors cursor-pointer`}
             >
               {inner}
             </button>
@@ -79,7 +79,7 @@ export function KpiStrip({ items, columns = 4, compact = false }: KpiStripProps)
         }
 
         return (
-          <div key={item.id} className={cellClass}>
+          <div key={item.id} className={`${cellClass} bg-white`}>
             {inner}
           </div>
         );

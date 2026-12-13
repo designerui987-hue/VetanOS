@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Bell,
   Briefcase,
@@ -503,21 +504,33 @@ export function WorkspaceShell({
         </aside>
 
         {/* Mobile Sidebar Drawer */}
-        {mobileNavOpen && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Workspace navigation"
-            className="fixed inset-0 z-50 lg:hidden bg-[#14161c]/45 flex no-print"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setMobileNavOpen(false);
-            }}
-          >
-            <div className="w-[264px] h-full bg-white border-r border-[#e6e7ea] shadow-xl">
-              {renderSidebarContent(false)}
-            </div>
-          </div>
-        )}
+        <AnimatePresence>
+          {mobileNavOpen && (
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Workspace navigation"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="fixed inset-0 z-50 lg:hidden bg-[#14161c]/45 flex no-print"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setMobileNavOpen(false);
+              }}
+            >
+              <motion.div
+                initial={{ x: -264 }}
+                animate={{ x: 0 }}
+                exit={{ x: -264 }}
+                transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+                className="w-[264px] h-full bg-white border-r border-[#e6e7ea] shadow-xl"
+              >
+                {renderSidebarContent(false)}
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Main Workspace Area */}
         <div className="flex-1 min-w-0 flex flex-col">
@@ -759,7 +772,14 @@ export function WorkspaceShell({
           {/* Active Module Content (RBAC module-access guard) */}
           <main className="flex-1 p-5 md:p-8 bg-white workspace-main-content">
             {activeModuleAuthorized ? (
-              children
+              <motion.div
+                key={store.activeModule}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
+              >
+                {children}
+              </motion.div>
             ) : (
               <div
                 role="alert"
@@ -876,27 +896,33 @@ export function WorkspaceShell({
       </ModalDialog>
 
       {/* ================= TOASTS ================= */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-[360px] no-print">
-        {store.toasts.map((t) => (
-          <div
-            key={t.id}
-            role="status"
-            className="bg-[#14161c] text-white px-4 py-3 border border-[#2c303a] shadow-[0_14px_34px_rgba(20,22,28,0.28)] flex items-start justify-between gap-3"
-          >
-            <div>
-              <div className="text-[13.5px] font-medium leading-snug">{t.title}</div>
-              {t.detail && <div className="text-[12px] text-white/70 mt-0.5">{t.detail}</div>}
-            </div>
-            <button
-              type="button"
-              onClick={() => store.dismissToast(t.id)}
-              className="text-white/60 hover:text-white cursor-pointer"
-              aria-label="Dismiss notification"
+      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-[360px] no-print">
+        <AnimatePresence>
+          {store.toasts.map((t) => (
+            <motion.div
+              key={t.id}
+              role="status"
+              initial={{ opacity: 0, y: 10, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 6, scale: 0.98 }}
+              transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
+              className="bg-[#14161c] text-white px-4 py-3 border border-[#2c303a] shadow-[0_14px_34px_rgba(20,22,28,0.28)] flex items-start justify-between gap-3"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ))}
+              <div>
+                <div className="text-[13.5px] font-medium leading-snug">{t.title}</div>
+                {t.detail && <div className="text-[12px] text-white/70 mt-0.5">{t.detail}</div>}
+              </div>
+              <button
+                type="button"
+                onClick={() => store.dismissToast(t.id)}
+                className="text-white/60 hover:text-white cursor-pointer"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </motion.div>
+          ))}
+        </AnimatePresence>
       </div>
     </div>
   );

@@ -409,7 +409,7 @@ export function LivePayrollView({ userProfile }: LivePayrollViewProps) {
           </span>
         </div>
         <span>
-          Computes employer-configured earnings &amp; fixed deductions (no fabricated statutory tax/PF rules)
+          Uses latest effective salary version covering the period (mid-period pro-rata &amp; statutory tax/PF rules not active)
         </span>
       </div>
 

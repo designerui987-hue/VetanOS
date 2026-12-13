@@ -10,6 +10,7 @@ import {
   getFirestore,
 } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { defineSecret } from 'firebase-functions/params';
 import {
   AttendanceCoreDependencies,
   executeAttendanceCheckIn,
@@ -120,6 +121,8 @@ import {
 const FIRESTORE_DATABASE_ID =
   process.env.VETANOS_FIRESTORE_DATABASE_ID ||
   'ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179';
+
+const emailWebhookKey = defineSecret('VETANOS_EMAIL_WEBHOOK_KEY');
 
 function getAdminApp() {
   return getApps().length > 0 ? getApp() : initializeApp();
@@ -507,7 +510,9 @@ function parseFirestoreInvitationDoc(
   };
 }
 
-function buildInvitationDeps(): InvitationCoreDependencies {
+function buildInvitationDeps(options?: {
+  bindEmailSecret?: boolean;
+}): InvitationCoreDependencies {
   const db = getNamedFirestore();
   const adminAuth = getAuth(getAdminApp());
   const appUrl = process.env.APP_URL?.trim();
@@ -559,7 +564,9 @@ function buildInvitationDeps(): InvitationCoreDependencies {
       adminAuth.generatePasswordResetLink(email, actionCodeSettings),
     generateEmailVerificationLink: async (email: string) =>
       adminAuth.generateEmailVerificationLink(email, actionCodeSettings),
-    sendInvitationEmail: createWebhookEmailDeliveryAdapter(),
+    sendInvitationEmail: createWebhookEmailDeliveryAdapter(
+      options?.bindEmailSecret ? emailWebhookKey.value() : undefined
+    ),
     generateInitialSecret: generateSecureInitialPassword,
     generateInvitationId: () => `inv_${randomUUID().replace(/-/g, '')}`,
     runInvitationTransaction: async (fn) =>
@@ -1464,13 +1471,13 @@ export const getAuditLogDetails = onCall<Partial<GetAuditLogDetailsInput>>(
 );
 
 export const inviteEmployee = onCall<Partial<InviteEmployeeInput>>(
-  { region: 'us-central1' },
+  { region: 'us-central1', secrets: [emailWebhookKey] },
   async (request) => {
     try {
       return await executeInviteEmployee(
         extractCallerAuth(request.auth),
         request.data,
-        buildInvitationDeps()
+        buildInvitationDeps({ bindEmailSecret: true })
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while inviting the employee.');
@@ -1479,13 +1486,13 @@ export const inviteEmployee = onCall<Partial<InviteEmployeeInput>>(
 );
 
 export const resendEmployeeInvitation = onCall<Partial<ResendInvitationInput>>(
-  { region: 'us-central1' },
+  { region: 'us-central1', secrets: [emailWebhookKey] },
   async (request) => {
     try {
       return await executeResendInvitation(
         extractCallerAuth(request.auth),
         request.data,
-        buildInvitationDeps()
+        buildInvitationDeps({ bindEmailSecret: true })
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while resending the invitation.');

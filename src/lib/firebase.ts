@@ -105,9 +105,41 @@ let cachedDb: Firestore | null = null;
 let cachedFunctions: Functions | null = null;
 let connectionTested = false;
 
+interface ResolvedFirebaseConfig {
+  projectId: string;
+  appId: string;
+  apiKey: string;
+  authDomain: string;
+  firestoreDatabaseId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+}
+
+export function getResolvedFirebaseConfig(): ResolvedFirebaseConfig {
+  const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : undefined;
+  const envProjectId =
+    env && typeof env.VITE_FIREBASE_PROJECT_ID === 'string'
+      ? env.VITE_FIREBASE_PROJECT_ID.trim()
+      : '';
+
+  if (envProjectId) {
+    return {
+      projectId: envProjectId,
+      appId: String(env?.VITE_FIREBASE_APP_ID ?? '').trim(),
+      apiKey: String(env?.VITE_FIREBASE_API_KEY ?? '').trim(),
+      authDomain: String(env?.VITE_FIREBASE_AUTH_DOMAIN ?? '').trim(),
+      firestoreDatabaseId: String(env?.VITE_FIREBASE_FIRESTORE_DATABASE_ID ?? '').trim(),
+      storageBucket: String(env?.VITE_FIREBASE_STORAGE_BUCKET ?? '').trim(),
+      messagingSenderId: String(env?.VITE_FIREBASE_MESSAGING_SENDER_ID ?? '').trim(),
+    };
+  }
+
+  return firebaseConfig;
+}
+
 export function getFirebaseApp(): FirebaseApp {
   if (!cachedApp) {
-    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    cachedApp = getApps().length > 0 ? getApp() : initializeApp(getResolvedFirebaseConfig());
   }
   return cachedApp;
 }
@@ -121,8 +153,11 @@ export function getFirebaseAuth(): Auth {
 
 export function getFirebaseDb(): Firestore {
   if (!cachedDb) {
-    // CRITICAL: Always pass the provisioned firestoreDatabaseId explicitly.
-    cachedDb = getFirestore(getFirebaseApp(), firebaseConfig.firestoreDatabaseId);
+    const resolved = getResolvedFirebaseConfig();
+    // CRITICAL: Always pass the configured firestoreDatabaseId explicitly when present.
+    cachedDb = resolved.firestoreDatabaseId
+      ? getFirestore(getFirebaseApp(), resolved.firestoreDatabaseId)
+      : getFirestore(getFirebaseApp());
   }
   return cachedDb;
 }

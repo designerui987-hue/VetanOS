@@ -22,7 +22,9 @@ export interface InvitationEmailPayload {
 
 export type EmailDeliveryAdapter = (payload: InvitationEmailPayload) => Promise<void>;
 
-export function createWebhookEmailDeliveryAdapter(): EmailDeliveryAdapter {
+export function createWebhookEmailDeliveryAdapter(
+  explicitApiKey?: string
+): EmailDeliveryAdapter {
   return async (payload: InvitationEmailPayload) => {
     const webhookUrl = process.env.VETANOS_EMAIL_WEBHOOK_URL?.trim();
     if (!webhookUrl) {
@@ -35,7 +37,7 @@ export function createWebhookEmailDeliveryAdapter(): EmailDeliveryAdapter {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-    const apiKey = process.env.VETANOS_EMAIL_WEBHOOK_KEY?.trim();
+    const apiKey = (explicitApiKey ?? process.env.VETANOS_EMAIL_WEBHOOK_KEY)?.trim();
     if (apiKey) {
       headers.Authorization = `Bearer ${apiKey}`;
     }

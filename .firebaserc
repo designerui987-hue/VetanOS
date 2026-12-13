@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "staging": "vetanos-hrms-staging",
+    "production": "vetanos-hrms-prod"
+  }
+}

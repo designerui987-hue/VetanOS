@@ -1,10 +1,27 @@
 import { useMemo } from 'react';
-import { AlertTriangle, ArrowRight, Check, Clock, ShieldCheck, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CalendarDays,
+  Check,
+  Clock,
+  ScrollText,
+  ShieldCheck,
+  TrendingUp,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   HALDEN_ASSETS,
   formatINR,
   formatINRCompact,
 } from '../../data/vetanosSeed';
+import {
+  DEMO_AUDIT_ENTRIES,
+  DEMO_HOLIDAYS,
+  DEMO_ONBOARDING_TASKS,
+  DEMO_REQUISITIONS,
+} from '../../demo/demoSeedExpanded';
 import { useRbac } from '../../hooks/useRbac';
 import { buildDemoDashboardMetrics } from '../../services/peopleDashboardService';
 import {
@@ -12,7 +29,14 @@ import {
   formatIsoDateDisplay,
   todayDisplayIst,
 } from '../../state/useHrmsStore';
-import { EmptyState, KpiStrip, PageHeader, StatusLabel } from '../ui';
+import {
+  BarChartCard,
+  DonutChartCard,
+  EmptyState,
+  KpiStrip,
+  PageHeader,
+  StatusLabel,
+} from '../ui';
 
 interface DashboardModuleProps {
   store: HrmsStore;
@@ -531,6 +555,151 @@ export function DashboardModule({ store }: DashboardModuleProps) {
             )}
           </div>
         )}
+      </div>
+
+      {/* Quick Actions (RBAC-Gated Demo Shortcuts) */}
+      <div className="border border-[#e6e7ea] bg-white p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-[12.5px] font-medium text-[#7b7f8a] uppercase tracking-[0.08em]">
+          Quick Actions (Demo Preview)
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canOpenPeople && (
+            <button
+              type="button"
+              onClick={() => store.setActiveModule('people')}
+              className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-[#2b8bf2]" />
+              <span>People Directory</span>
+            </button>
+          )}
+          {canOpenAttendance && (
+            <button
+              type="button"
+              onClick={() => store.setActiveModule('attendance')}
+              className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Clock className="w-3.5 h-3.5 text-[#2b8bf2]" />
+              <span>View Attendance</span>
+            </button>
+          )}
+          {canOpenLeave && (
+            <button
+              type="button"
+              onClick={() => store.setActiveModule('leave')}
+              className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <CalendarDays className="w-3.5 h-3.5 text-[#2b8bf2]" />
+              <span>Review Leave &amp; Holidays</span>
+            </button>
+          )}
+          {metrics.scope === 'organization' && (
+            <button
+              type="button"
+              onClick={() => store.setActiveModule('reports')}
+              className="h-[34px] px-3 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12.5px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <TrendingUp className="w-3.5 h-3.5 text-[#2b8bf2]" />
+              <span>Reports ({DEMO_REQUISITIONS.length} Open Roles)</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Analytics + Activity Feed + Upcoming Events (Demo Preview) */}
+      {!isSelfScope && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <DonutChartCard
+            title="Leave Request Distribution (Demo)"
+            subtitle="Tenant-scoped synthetic leave status breakdown"
+            slices={[
+              {
+                label: 'Approved',
+                value: store.leaveRequests.filter((l) => l.status === 'APPROVED').length,
+                color: '#16a34a',
+              },
+              {
+                label: 'Pending',
+                value: store.leaveRequests.filter((l) => l.status === 'PENDING').length,
+                color: '#d97706',
+              },
+              {
+                label: 'Rejected',
+                value: store.leaveRequests.filter((l) => l.status === 'REJECTED').length,
+                color: '#dc2626',
+              },
+            ]}
+          />
+          <BarChartCard
+            title="Department Headcount (Demo)"
+            subtitle="Synthetic active workforce distribution"
+            data={metrics.departmentCounts.map((d) => ({ label: d.name, value: d.count }))}
+            unitSuffix=" staff"
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="border border-[#e6e7ea] bg-white">
+          <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <ScrollText className="w-4 h-4 text-[#2b8bf2]" />
+              <h2 className="text-[15px] font-medium text-[#14161c] m-0">
+                Recent Activity Feed
+              </h2>
+            </div>
+            <StatusLabel tone="muted">Simulated Demo</StatusLabel>
+          </div>
+          <div className="divide-y divide-[#e6e7ea]">
+            {DEMO_AUDIT_ENTRIES.map((evt) => (
+              <div key={evt.id} className="px-5 py-3 flex items-center justify-between gap-3 text-[13px]">
+                <div className="min-w-0">
+                  <div className="font-medium text-[#14161c] truncate">
+                    {evt.actor} · {evt.action}
+                  </div>
+                  <div className="text-[12px] text-[#7b7f8a] truncate">
+                    {evt.target} · {evt.timestamp}
+                  </div>
+                </div>
+                <StatusLabel tone={evt.outcome === 'SUCCESS' ? 'ok' : 'warn'}>
+                  {evt.outcome}
+                </StatusLabel>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="border border-[#e6e7ea] bg-white">
+          <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <CalendarDays className="w-4 h-4 text-[#2b8bf2]" />
+              <h2 className="text-[15px] font-medium text-[#14161c] m-0">
+                Upcoming Holidays &amp; New Joiners
+              </h2>
+            </div>
+            <StatusLabel tone="muted">Demo Calendar</StatusLabel>
+          </div>
+          <div className="divide-y divide-[#e6e7ea] text-[13px]">
+            {DEMO_HOLIDAYS.slice(0, 3).map((h) => (
+              <div key={h.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-medium text-[#14161c]">{h.name}</div>
+                  <div className="text-[12px] text-[#7b7f8a]">{h.locations}</div>
+                </div>
+                <span className="tabular-nums text-[12.5px] font-medium text-[#2b8bf2]">{h.date}</span>
+              </div>
+            ))}
+            {DEMO_ONBOARDING_TASKS.slice(0, 2).map((t) => (
+              <div key={t.id} className="px-5 py-3 flex items-center justify-between gap-3 bg-[#fafbfc]">
+                <div>
+                  <div className="font-medium text-[#14161c]">Joining: {t.employeeName}</div>
+                  <div className="text-[12px] text-[#7b7f8a]">{t.department}</div>
+                </div>
+                <span className="tabular-nums text-[12.5px] text-[#4b5563]">{t.joiningDate}</span>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -32,7 +32,7 @@ import { PERSONAS } from '../data/vetanosSeed';
 import { useRbac } from '../hooks/useRbac';
 import type { RbacModule } from '../rbac';
 import { HrmsStore, WorkspaceModule } from '../state/useHrmsStore';
-import { ModalDialog, PopoverMenu } from './ui';
+import { ConfirmDialog, ModalDialog, PopoverMenu } from './ui';
 
 interface WorkspaceShellProps {
   store: HrmsStore;
@@ -119,6 +119,7 @@ export function WorkspaceShell({
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [cmdSelectedIdx, setCmdSelectedIdx] = useState(0);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   const rbac = useRbac(store.isDemoPreview ? store.persona : null);
   const visibleNavItems = useMemo(
@@ -222,8 +223,8 @@ export function WorkspaceShell({
               title: 'Reset Seeded Demo Data',
               subtitle: 'Restore Meridian Cloud & Apex FinTech records',
               action: () => {
-                store.resetDemoData();
                 setCmdOpen(false);
+                setResetConfirmOpen(true);
               },
             },
           ]
@@ -337,11 +338,13 @@ export function WorkspaceShell({
           </div>
         )}
 
-        {/* Navigation Links (filtered strictly by centralized RBAC module access) */}
-        <nav aria-label="HRMS modules" className="py-3">
-          {visibleNavItems.map((item) => {
+        {/* Navigation Links (grouped by section & filtered by centralized RBAC module access) */}
+        <nav aria-label="HRMS modules" className="py-2 space-y-2">
+          {visibleNavItems.map((item, idx) => {
             const Icon = item.icon;
             const active = store.activeModule === item.id;
+            const prevSection = idx > 0 ? visibleNavItems[idx - 1].section : null;
+            const showSectionHeader = !collapsed && item.section !== prevSection;
             const pendingBadge =
               item.id === 'leave'
                 ? store.dashboardPendingLeaves.length
@@ -350,45 +353,60 @@ export function WorkspaceShell({
                   : 0;
 
             return (
-              <button
-                key={item.id}
-                type="button"
-                title={collapsed ? item.label : undefined}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  store.setActiveModule(item.id);
-                  setMobileNavOpen(false);
-                }}
-                className={`relative w-full h-[44px] ${
-                  collapsed ? 'px-0 justify-center' : 'px-4 justify-between'
-                } flex items-center text-[14.5px] whitespace-nowrap cursor-pointer transition-colors ${
-                  active
-                    ? 'bg-[#f2f7fe] text-[#14161c] font-medium'
-                    : 'text-[#7b7f8a] hover:bg-[#f7f8fa] hover:text-[#14161c]'
-                }`}
-              >
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#2b8bf2]"
-                  />
+              <React.Fragment key={item.id}>
+                {showSectionHeader && (
+                  <div className="px-4 pt-2 pb-1 text-[10.5px] font-medium uppercase tracking-[0.1em] text-[#7b7f8a]">
+                    {item.section}
+                  </div>
                 )}
-                <span className="inline-flex items-center gap-3">
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#2b8bf2]' : 'text-[#7b7f8a]'}`} />
-                  {!collapsed && <span>{item.label}</span>}
-                </span>
-                {!collapsed && pendingBadge > 0 && (
-                  <span className="text-[12px] font-medium text-[#2b8bf2] tabular-nums">
-                    {pendingBadge}
+                <button
+                  type="button"
+                  title={collapsed ? item.label : undefined}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => {
+                    store.setActiveModule(item.id);
+                    setMobileNavOpen(false);
+                  }}
+                  className={`relative w-full h-[40px] ${
+                    collapsed ? 'px-0 justify-center' : 'px-4 justify-between'
+                  } flex items-center text-[14px] whitespace-nowrap cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#f2f7fe] text-[#14161c] font-medium'
+                      : 'text-[#7b7f8a] hover:bg-[#f7f8fa] hover:text-[#14161c]'
+                  }`}
+                >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#2b8bf2]"
+                    />
+                  )}
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#2b8bf2]' : 'text-[#7b7f8a]'}`} />
+                    {!collapsed && <span className="truncate">{item.label}</span>}
                   </span>
-                )}
-                {collapsed && pendingBadge > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-2.5 right-3 w-[6px] h-[6px] bg-[#2b8bf2]"
-                  />
-                )}
-              </button>
+                  {!collapsed && (
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      {item.demoOnly && (
+                        <span className="px-1.5 py-0.5 text-[9.5px] font-medium uppercase tracking-[0.06em] bg-[#f1f3f6] text-[#7b7f8a]">
+                          Demo
+                        </span>
+                      )}
+                      {pendingBadge > 0 && (
+                        <span className="text-[12px] font-medium text-[#2b8bf2] tabular-nums">
+                          {pendingBadge}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  {collapsed && pendingBadge > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-2 right-3 w-[6px] h-[6px] bg-[#2b8bf2]"
+                    />
+                  )}
+                </button>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -773,6 +791,16 @@ export function WorkspaceShell({
           </main>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        onClose={() => setResetConfirmOpen(false)}
+        onConfirm={() => store.resetDemoData()}
+        title="Reset Seeded Demo Data?"
+        message="This will restore all synthetic Demo Preview employees, attendance logs, and leave requests back to their initial baseline. Live Firebase data is never affected."
+        confirmLabel="Reset Demo Data"
+        tone="danger"
+      />
 
       {/* ================= ⌘K COMMAND PALETTE ================= */}
       <ModalDialog

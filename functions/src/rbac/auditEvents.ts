@@ -16,6 +16,7 @@ export type AuditEventType =
   | 'platform_admin.status_changed'
   | 'employee.created'
   | 'employee.updated'
+  | 'employee.self_profile_updated'
   | 'invitation.sent'
   | 'invitation.resent'
   | 'invitation.revoked'

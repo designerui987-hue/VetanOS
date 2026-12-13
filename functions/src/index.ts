@@ -118,6 +118,7 @@ import {
   executeCreateEmployee,
   executeListEmployees,
   executeUpdateEmployee,
+  executeUpdateOwnPersonalProfile,
   formatEmployeeIdFromSequence,
 } from './employee/employeeCore';
 import {
@@ -127,6 +128,7 @@ import {
   EmployeeMasterRecord,
   ListEmployeesInput,
   UpdateEmployeeInput,
+  UpdateOwnPersonalProfileInput,
 } from './employee/types';
 import {
   AuditCoreDependencies,
@@ -293,6 +295,11 @@ function parseFirestoreEmployeeDoc(
       (data.employmentStatus as EmployeeMasterRecord['employmentStatus']) ?? 'ONBOARDING',
     workLocation: typeof data.workLocation === 'string' ? data.workLocation : '',
     userUid: typeof data.userUid === 'string' ? data.userUid : null,
+    preferredName: typeof data.preferredName === 'string' ? data.preferredName : null,
+    personalEmail: typeof data.personalEmail === 'string' ? data.personalEmail : null,
+    phone: typeof data.phone === 'string' ? data.phone : null,
+    address: typeof data.address === 'string' ? data.address : null,
+    emergencyContact: typeof data.emergencyContact === 'string' ? data.emergencyContact : null,
     createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
     updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
     createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
@@ -1492,6 +1499,21 @@ export const listEmployees = onCall<Partial<ListEmployeesInput>>(
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while listing employee records.');
+    }
+  }
+);
+
+export const updateOwnPersonalProfile = onCall<Partial<UpdateOwnPersonalProfileInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeUpdateOwnPersonalProfile(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildEmployeeDeps()
+      );
+    } catch (err: unknown) {
+      mapAttendanceError(err, 'An unexpected error occurred while updating your personal profile.');
     }
   }
 );

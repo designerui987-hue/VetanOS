@@ -47,6 +47,11 @@ export interface EmployeeMasterRecord {
   employmentStatus: EmploymentStatus;
   workLocation: string;
   userUid: string | null;
+  preferredName?: string | null;
+  personalEmail?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
   createdAt: string;
   updatedAt: string;
   createdByUid: string;
@@ -69,8 +74,21 @@ export interface EmployeeDirectoryDto {
   employmentStatus: EmploymentStatus;
   workLocation: string;
   userUid: string | null;
+  preferredName?: string | null;
+  personalEmail?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UpdateOwnPersonalProfileInput {
+  preferredName?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
+  tenantId?: string;
 }
 
 export interface CreateEmployeeInput {

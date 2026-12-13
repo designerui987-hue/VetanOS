@@ -34,6 +34,11 @@ import {
 } from '../../services/peopleDashboardService';
 import { getAssignableRoles } from '../../services/provisioningPolicy';
 import {
+  EmployeeDirectoryDto,
+  callListEmployees,
+  callUpdateOwnPersonalProfile,
+} from '../../services/employeeMasterService';
+import {
   ROLE_LABELS,
   UserAccountStatus,
   UserProfile,
@@ -43,6 +48,7 @@ import {
 } from '../../services/userProfileService';
 import { WorkspaceModule } from '../../state/useHrmsStore';
 import { AccountSecurityPanel } from '../AccountSecurityPanel';
+import { EmployeeProfileView, PersonalProfileEditPatch } from '../EmployeeProfileView';
 import { HrAccountManagementPanel } from '../HrAccountManagementPanel';
 import { EmptyState, PageHeader, SlideOverDrawer, StatusLabel } from '../ui';
 import { LiveAuditLogsView } from './LiveAuditLogsView';
@@ -62,7 +68,7 @@ function accessStatusMeta(status: UserAccountStatus) {
   return { tone: 'warn' as const, label: 'INACTIVE' };
 }
 
-export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
+export function LivePeopleView({ userProfile, onNavigate }: LivePeopleViewProps) {
   const { revalidateSession, refreshProfile } = useAuth();
   const rbac = useRbac();
 
@@ -100,19 +106,42 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
   const [editError, setEditError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
-  // Self display-name edit state (for self_only roles)
-  const [selfNameInput, setSelfNameInput] = useState(userProfile.displayName);
-  const [selfEditBusy, setSelfEditBusy] = useState(false);
-  const [selfEditError, setSelfEditError] = useState<string | null>(null);
-  const [selfEditSuccess, setSelfEditSuccess] = useState<string | null>(null);
+  // Self-service Employee Master Record state (for self_only roles)
+  const [selfEmployee, setSelfEmployee] = useState<EmployeeDirectoryDto | null>(null);
+  const [selfEmployeeLoading, setSelfEmployeeLoading] = useState(liveScope === 'self_only');
 
   // Cloud Function status-sync state
   const [statusBusyUid, setStatusBusyUid] = useState<string | null>(null);
   const statusBusyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setSelfNameInput(userProfile.displayName);
-  }, [userProfile.displayName]);
+    if (liveScope !== 'self_only' || !rbac.principal) {
+      setSelfEmployee(null);
+      setSelfEmployeeLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSelfEmployeeLoading(true);
+    void callListEmployees({ pageSize: 1 })
+      .then((res) => {
+        if (!cancelled) {
+          setSelfEmployee(res.employees[0] ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSelfEmployee(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setSelfEmployeeLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveScope, rbac.principal]);
 
   const loadDirectory = useCallback(async () => {
     if (!rbac.principal || liveScope !== 'tenant_accounts') {
@@ -271,40 +300,20 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
     }
   };
 
-  const handleSaveSelfName = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!rbac.principal || selfEditBusy) return;
-
-    setSelfEditError(null);
-    setSelfEditSuccess(null);
-
-    const validation = validateLiveProfileEditRequest(rbac.principal, userProfile, {
-      displayName: selfNameInput,
+  const handleSaveSelfPersonalInfo = async (patch: PersonalProfileEditPatch) => {
+    if (!rbac.principal) return;
+    const sessionValid = await revalidateSession();
+    if (!sessionValid) {
+      throw new Error('Your session could not be verified as ACTIVE. Please sign in again.');
+    }
+    const updated = await callUpdateOwnPersonalProfile({
+      preferredName: patch.preferredName ?? null,
+      phone: patch.phone ?? null,
+      address: patch.address ?? null,
+      emergencyContact: patch.emergencyContact ?? null,
     });
-    if (!validation.allowed) {
-      setSelfEditError(validation.message);
-      return;
-    }
-
-    setSelfEditBusy(true);
-    try {
-      const sessionValid = await revalidateSession();
-      if (!sessionValid) {
-        setSelfEditError('Your session could not be verified as ACTIVE. Please sign in again.');
-        return;
-      }
-      await updateOwnDisplayName(userProfile.uid, selfNameInput);
-      await refreshProfile();
-      setSelfEditSuccess('Display name updated in your verified Firestore profile.');
-    } catch (err) {
-      setSelfEditError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Unable to update your display name. Please try again.'
-      );
-    } finally {
-      setSelfEditBusy(false);
-    }
+    setSelfEmployee(updated);
+    await refreshProfile();
   };
 
   const handleAccessStatusSync = async (target: UserProfile, nextStatus: UserAccountStatus) => {
@@ -506,127 +515,38 @@ export function LivePeopleView({ userProfile }: LivePeopleViewProps) {
 
       {/* Self-Service Profile View (for EMPLOYEE, MANAGER, PAYROLL_ADMIN, PAYROLL_REVIEWER) */}
       {effectiveTab === 'directory' && liveScope === 'self_only' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-          <div className="xl:col-span-7 border border-[#e6e7ea] bg-white">
-            <div className="px-5 py-3.5 border-b border-[#e6e7ea] bg-[#fafbfc] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#2b8bf2]" />
-                <h2 className="text-[15px] font-medium text-[#14161c] m-0">
-                  My Verified Profile (`/users`)
-                </h2>
-              </div>
-              <StatusLabel tone={accessStatusMeta(userProfile.status).tone}>
-                Access: {userProfile.status}
-              </StatusLabel>
+        <div className="space-y-4">
+          {selfEmployeeLoading ? (
+            <div className="border border-[#e6e7ea] bg-white p-8 flex items-center gap-3 text-[13.5px] text-[#7b7f8a]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#2b8bf2]" />
+              <span>Loading your employee profile...</span>
             </div>
-
-            <div className="p-5 space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13.5px]">
-                <div>
-                  <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-                    Full Name
-                  </div>
-                  <div className="font-medium text-[#14161c] mt-0.5">{userProfile.displayName}</div>
-                </div>
-                <div>
-                  <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-                    Company Email
-                  </div>
-                  <div className="font-medium text-[#14161c] mt-0.5 truncate">
-                    {userProfile.email}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-                    Employee ID
-                  </div>
-                  <div className="font-medium text-[#14161c] mt-0.5 tabular-nums">
-                    {userProfile.employeeId}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-                    Tenant ID (Immutable)
-                  </div>
-                  <div className="font-medium text-[#14161c] mt-0.5 tabular-nums">
-                    {userProfile.tenantId}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-                    Assigned Role (Immutable)
-                  </div>
-                  <div className="font-medium text-[#14161c] mt-0.5">
-                    {ROLE_LABELS[userProfile.role]} ({userProfile.role})
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11.5px] uppercase tracking-[0.08em] text-[#7b7f8a]">
-                    Employment Status (HR Record)
-                  </div>
-                  <div className="text-[#7b7f8a] mt-0.5">
-                    Not yet connected (`/employees` locked)
-                  </div>
-                </div>
-              </div>
-
-              {/* Self-service displayName edit strictly matching firestore.rules */}
-              <form
-                onSubmit={(e) => void handleSaveSelfName(e)}
-                className="pt-4 border-t border-[#e6e7ea] space-y-3"
-              >
-                <label
-                  htmlFor="live-self-display-name"
-                  className="block text-[12.5px] font-medium text-[#14161c]"
-                >
-                  Update My Display Name
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <input
-                    id="live-self-display-name"
-                    type="text"
-                    required
-                    maxLength={120}
-                    value={selfNameInput}
-                    onChange={(e) => setSelfNameInput(e.target.value)}
-                    className="flex-1 h-[40px] px-3 border border-[#e6e7ea] text-[14px] focus:border-[#2b8bf2] focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={selfEditBusy || selfNameInput.trim() === userProfile.displayName}
-                    className="h-[40px] px-4 bg-[#2b8bf2] hover:bg-[#1f78dc] disabled:opacity-50 text-white text-[13.5px] font-medium cursor-pointer transition-colors whitespace-nowrap"
-                  >
-                    {selfEditBusy ? 'Saving...' : 'Save Name'}
-                  </button>
-                </div>
-                <p className="text-[12px] text-[#7b7f8a] m-0">
-                  Role, tenant membership, employee ID, and account access status are protected by
-                  Firestore Security Rules and can only be managed by authorized HR Administrators.
-                </p>
-                {selfEditError && (
-                  <p role="alert" className="text-[12.5px] text-[#dc2626] m-0">
-                    {selfEditError}
-                  </p>
-                )}
-                {selfEditSuccess && (
-                  <p role="status" className="text-[12.5px] text-[#15803d] m-0">
-                    {selfEditSuccess}
-                  </p>
-                )}
-              </form>
-            </div>
-          </div>
-
-          <div className="xl:col-span-5 border border-[#e6e7ea] bg-[#fafbfc] p-5 space-y-3 h-fit">
-            <h3 className="text-[14.5px] font-medium text-[#14161c] m-0">
-              Directory &amp; Extended HR Scope
-            </h3>
-            <p className="text-[13px] text-[#4b5563] m-0 leading-relaxed">
-              {userProfile.role === 'EMPLOYEE'
-                ? 'Your Employee role is scoped strictly to your own profile and self-service records. Company directory administration and other employees’ profiles are restricted.'
-                : 'Live `/users` listing is restricted to Tenant HR/Admin roles in Firestore Security Rules. Team and directory HR records (department, designation, manager hierarchy) will become available once the audited `/employees` backend collection is enabled.'}
-            </p>
-          </div>
+          ) : (
+            <EmployeeProfileView
+              mode="live"
+              profile={{
+                employeeId: selfEmployee?.employeeId ?? userProfile.employeeId,
+                fullName: selfEmployee?.displayName ?? userProfile.displayName,
+                preferredName: selfEmployee?.preferredName ?? null,
+                jobTitle: selfEmployee?.designation ?? ROLE_LABELS[userProfile.role],
+                department: selfEmployee?.department ?? 'Assigned by HR',
+                employmentStatus: selfEmployee?.employmentStatus ?? userProfile.status,
+                employmentType: selfEmployee?.employmentType ?? 'Full-Time',
+                joiningDate: selfEmployee?.joiningDate ?? 'On file with HR',
+                managerName: selfEmployee?.managerId ?? 'Assigned by HR',
+                workLocation: selfEmployee?.workLocation ?? 'Assigned by HR',
+                legalEntity: userProfile.tenantId,
+                workEmail: selfEmployee?.workEmail ?? userProfile.email,
+                personalEmail: selfEmployee?.personalEmail ?? null,
+                phone: selfEmployee?.phone ?? null,
+                address: selfEmployee?.address ?? null,
+                emergencyContact: selfEmployee?.emergencyContact ?? null,
+                avatarDataUrl: null,
+              }}
+              onSavePersonalInfo={handleSaveSelfPersonalInfo}
+              onOpenPayslips={onNavigate ? () => onNavigate('payroll') : undefined}
+            />
+          )}
         </div>
       )}
 

@@ -27,6 +27,7 @@ import {
   ListEmployeesInput,
   ListEmployeesResult,
   UpdateEmployeeInput,
+  UpdateOwnPersonalProfileInput,
   buildEmployeeDocId,
   buildEmployeeIdentifierId,
   isValidEmploymentStatus,
@@ -109,6 +110,11 @@ export function toEmployeeDirectoryDto(record: EmployeeMasterRecord): EmployeeDi
     employmentStatus: record.employmentStatus,
     workLocation: record.workLocation,
     userUid: record.userUid,
+    preferredName: record.preferredName ?? null,
+    personalEmail: record.personalEmail ?? null,
+    phone: record.phone ?? null,
+    address: record.address ?? null,
+    emergencyContact: record.emergencyContact ?? null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -559,4 +565,153 @@ export async function executeListEmployees(
     hasMore: result.nextCursor !== null,
     scope,
   };
+}
+
+const ALLOWED_SELF_PROFILE_KEYS = new Set([
+  'preferredName',
+  'phone',
+  'address',
+  'emergencyContact',
+  'tenantId',
+]);
+
+function sanitizeOptionalPersonalField(
+  raw: unknown,
+  fieldName: string,
+  maxLen: number
+): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new ProvisioningError('invalid-argument', `${fieldName} must be a string.`);
+  }
+  const clean = raw.trim().replace(/\s+/g, ' ');
+  if (!clean) return null;
+  if (clean.length > maxLen) {
+    throw new ProvisioningError('invalid-argument', `${fieldName} cannot exceed ${maxLen} characters.`);
+  }
+  return clean;
+}
+
+/**
+ * Allows an authenticated ACTIVE employee to update ONLY their own permitted
+ * personal fields (`preferredName`, `phone`, `address`, `emergencyContact`).
+ * Strictly rejects any HR-controlled or privileged field (`employeeId`, `department`,
+ * `designation`, `managerId`, `employmentStatus`, `joiningDate`, `role`, `uid`, `workEmail`).
+ */
+export async function executeUpdateOwnPersonalProfile(
+  callerAuth: CallerAuthContext | null | undefined,
+  rawInput: Partial<UpdateOwnPersonalProfileInput> | null | undefined,
+  deps: EmployeeCoreDependencies
+): Promise<EmployeeDirectoryDto> {
+  const { principal, profile } = await verifyEmployeeCaller(callerAuth, deps);
+
+  if (!roleHasPermission(principal.role, 'people.view_own')) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'You do not have permission to update your personal profile.'
+    );
+  }
+
+  if (!rawInput || typeof rawInput !== 'object') {
+    throw new ProvisioningError('invalid-argument', 'Personal profile payload is required.');
+  }
+
+  for (const key of Object.keys(rawInput as Record<string, unknown>)) {
+    if (!ALLOWED_SELF_PROFILE_KEYS.has(key)) {
+      throw new ProvisioningError(
+        'permission-denied',
+        `Field '${key}' is HR-controlled or restricted and cannot be modified via self-service.`
+      );
+    }
+  }
+
+  if (
+    typeof rawInput.tenantId === 'string' &&
+    rawInput.tenantId.trim() !== profile.tenantId
+  ) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'Cross-tenant access denied: tenantId does not match your authenticated tenant.'
+    );
+  }
+
+  const preferredName = sanitizeOptionalPersonalField(rawInput.preferredName, 'preferredName', 80);
+  const phone = sanitizeOptionalPersonalField(rawInput.phone, 'phone', 30);
+  const address = sanitizeOptionalPersonalField(rawInput.address, 'address', 240);
+  const emergencyContact = sanitizeOptionalPersonalField(
+    rawInput.emergencyContact,
+    'emergencyContact',
+    120
+  );
+
+  const employeeId = typeof profile.employeeId === 'string' ? profile.employeeId.trim() : '';
+  if (!employeeId) {
+    throw new ProvisioningError(
+      'failed-precondition',
+      'Your user profile is not linked to an employeeId.'
+    );
+  }
+
+  const docId = buildEmployeeDocId(profile.tenantId, employeeId);
+  const nowIso = (deps.now ? deps.now() : new Date()).toISOString();
+
+  const updated = await deps.runEmployeeTransaction(async (tx) => {
+    const existing = await tx.getEmployee(docId);
+    if (!existing || existing.tenantId !== profile.tenantId) {
+      throw new ProvisioningError('not-found', 'Your employee master record could not be found.');
+    }
+
+    const updatedFields: string[] = [];
+    const next: EmployeeMasterRecord = {
+      ...existing,
+      updatedAt: nowIso,
+      updatedByUid: principal.uid,
+    };
+
+    if (preferredName !== undefined) {
+      next.preferredName = preferredName;
+      updatedFields.push('preferredName');
+    }
+    if (phone !== undefined) {
+      next.phone = phone;
+      updatedFields.push('phone');
+    }
+    if (address !== undefined) {
+      next.address = address;
+      updatedFields.push('address');
+    }
+    if (emergencyContact !== undefined) {
+      next.emergencyContact = emergencyContact;
+      updatedFields.push('emergencyContact');
+    }
+
+    await tx.setEmployee(next);
+    await tx.writeAuditEvent(
+      createSafeAuditEvent({
+        eventType: 'employee.self_profile_updated',
+        outcome: 'SUCCESS',
+        occurredAtIso: nowIso,
+        actor: {
+          uid: principal.uid,
+          role: principal.role,
+          tenantId: profile.tenantId,
+          employeeId,
+        },
+        target: {
+          resourceType: 'employee',
+          resourceId: docId,
+          tenantId: profile.tenantId,
+          employeeId,
+        },
+        metadata: {
+          updatedFieldCount: updatedFields.length,
+        },
+      })
+    );
+
+    return next;
+  });
+
+  return toEmployeeDirectoryDto(updated);
 }

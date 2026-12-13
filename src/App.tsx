@@ -166,7 +166,8 @@ function VetanOSAppContent() {
   const activeModuleAuthorized = isWorkspaceModuleAuthorized(
     store.activeModule,
     store.isDemoPreview,
-    rbac.canAccessModule
+    rbac.canAccessModule,
+    rbac.principal?.role ?? store.persona.role
   );
 
   // Automatically enter the workspace once a live Firebase sign-in resolves to an ACTIVE profile

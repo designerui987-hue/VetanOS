@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Building2,
+  Clock,
   Database,
   KeyRound,
   Loader2,
@@ -21,7 +22,14 @@ import {
 import { ROLE_LABELS, UserProfile } from '../../services/userProfileService';
 import { WorkspaceModule } from '../../state/useHrmsStore';
 import { todayDisplayIst } from '../../utils/istDate';
-import { EmptyState, KpiStrip, PageHeader, StatusLabel } from '../ui';
+import {
+  DonutChartCard,
+  EmptyState,
+  KpiStrip,
+  PageHeader,
+  SkeletonKpiStrip,
+  StatusLabel,
+} from '../ui';
 
 interface LiveDashboardViewProps {
   userProfile: UserProfile;
@@ -281,7 +289,9 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               </div>
 
               {loading ? (
-                <div className="p-6 text-[13.5px] text-[#7b7f8a]">Loading role breakdown...</div>
+                <div className="p-4">
+                  <SkeletonKpiStrip count={2} />
+                </div>
               ) : !summary || summary.roleBreakdown.length === 0 ? (
                 <EmptyState
                   bordered={false}
@@ -537,6 +547,53 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Live Quick Actions & Verified Account Status Breakdown (No Synthetic Data) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="border border-[#e6e7ea] bg-white p-5 space-y-4">
+          <h2 className="text-[15px] font-medium text-[#14161c] m-0">
+            Authorized Quick Actions
+          </h2>
+          <div className="flex flex-wrap gap-2">
+            {rbac.canAccessModule('people') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('people')}
+                className="h-[36px] px-3.5 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[13px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-[#2b8bf2]" />
+                <span>People &amp; Directory</span>
+              </button>
+            )}
+            {rbac.canAccessModule('attendance') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('attendance')}
+                className="h-[36px] px-3.5 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[13px] font-medium text-[#14161c] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5 text-[#2b8bf2]" />
+                <span>Live Attendance</span>
+              </button>
+            )}
+          </div>
+          <p className="text-[12.5px] text-[#7b7f8a] m-0">
+            Leave and Payroll analytics remain intentionally locked until tenant-scoped Firestore
+            schemas are approved; zero synthetic metrics are shown in Live mode.
+          </p>
+        </div>
+
+        {model.canViewTenantAccounts && summary && summary.totalAccounts > 0 && (
+          <DonutChartCard
+            title="Live Account Status Distribution"
+            subtitle={`Verified Firestore /users records (${userProfile.tenantId})`}
+            slices={[
+              { label: 'Active', value: summary.activeAccounts, color: '#16a34a' },
+              { label: 'Inactive', value: summary.inactiveAccounts, color: '#d97706' },
+              { label: 'Suspended', value: summary.suspendedAccounts, color: '#dc2626' },
+            ]}
+          />
+        )}
       </div>
     </div>
   );

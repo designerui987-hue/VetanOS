@@ -1,3 +1,4 @@
+export { ConfirmDialog } from './ConfirmDialog';
 export { DataTable } from './DataTable';
 export type { DataTableColumn } from './DataTable';
 export { EmptyState } from './EmptyState';
@@ -8,6 +9,7 @@ export { PageHeader } from './PageHeader';
 export { PopoverMenu } from './PopoverMenu';
 export { SegmentedControl } from './SegmentedControl';
 export type { SegmentedOption } from './SegmentedControl';
+export { SkeletonBlock, SkeletonKpiStrip } from './SkeletonLoader';
 export { SlideOverDrawer } from './SlideOverDrawer';
 export { StatusLabel } from './StatusLabel';
 export type { StatusTone } from './StatusLabel';

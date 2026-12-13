@@ -45,6 +45,7 @@ import { callListEmployees } from '../../services/employeeMasterService';
 import { ROLE_LABELS, UserProfile } from '../../services/userProfileService';
 import { formatIsoDateDisplay, todayDisplayIst, todayIsoIst } from '../../utils/istDate';
 import {
+  EmployeeIdentity,
   EmptyState,
   KpiStrip,
   ModalDialog,
@@ -980,16 +981,12 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
                             {formatIsoDateDisplay(rec.workDate)}
                           </td>
                           <td className="py-3 px-4 tabular-nums text-[#14161c]">
-                            {empMeta ? (
-                              <div>
-                                <div className="font-medium text-[#14161c]">{empMeta.displayName}</div>
-                                <div className="text-[11.5px] text-[#7b7f8a]">
-                                  <code>{rec.employeeId}</code> · {empMeta.department}
-                                </div>
-                              </div>
-                            ) : (
-                              <code>{rec.employeeId}</code>
-                            )}
+                            <EmployeeIdentity
+                              name={empMeta ? empMeta.displayName : rec.employeeId}
+                              code={rec.employeeId}
+                              subtitle={empMeta?.department ?? undefined}
+                              size="sm"
+                            />
                           </td>
                           <td className="py-3 px-4 tabular-nums whitespace-nowrap">
                             {formatUtcIsoToIstTime(rec.checkInAt)

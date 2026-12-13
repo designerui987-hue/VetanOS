@@ -9,16 +9,19 @@ import {
   ConfirmDialog,
   DataTable,
   DonutChartCard,
+  EmployeeIdentity,
   EmptyState,
   KpiStrip,
   ModalDialog,
   PageHeader,
   PopoverMenu,
+  SectionHeader,
   SegmentedControl,
   SkeletonBlock,
   SkeletonKpiStrip,
   SlideOverDrawer,
   StatusLabel,
+  getInitials,
 } from '../src/components/ui';
 
 describe('TASK 06.4 — Global Design System & UI Primitives', () => {
@@ -28,11 +31,13 @@ describe('TASK 06.4 — Global Design System & UI Primitives', () => {
       Card,
       ConfirmDialog,
       DataTable,
+      EmployeeIdentity,
       EmptyState,
       KpiStrip,
       ModalDialog,
       PageHeader,
       PopoverMenu,
+      SectionHeader,
       SegmentedControl,
       SkeletonBlock,
       SkeletonKpiStrip,
@@ -44,6 +49,9 @@ describe('TASK 06.4 — Global Design System & UI Primitives', () => {
     for (const component of primitives) {
       assert.equal(typeof component, 'function');
     }
+    assert.equal(getInitials('Ananya Sharma'), 'AS');
+    assert.equal(getInitials('Vikram'), 'VI');
+    assert.equal(getInitials(''), 'VT');
   });
 
   it('preserves VetanOS design tokens, reduced-motion, and print isolation rules in index.css', () => {

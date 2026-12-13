@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Clock, FileEdit, Info, X } from 'lucide-react';
+import { Calendar, Check, Clock, FileEdit, Info, Search, X } from 'lucide-react';
 import { AttendanceRecord } from '../../data/vetanosSeed';
 import { useRbac } from '../../hooks/useRbac';
 import {
@@ -13,10 +13,12 @@ import {
   validateRegularizationInput,
 } from '../../state/useHrmsStore';
 import {
+  EmployeeIdentity,
   EmptyState,
   KpiStrip,
   ModalDialog,
   PageHeader,
+  SectionHeader,
   SegmentedControl,
   StatusLabel,
 } from '../ui';
@@ -43,6 +45,7 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PRESENT' | 'WFH' | 'LATE' | 'ABSENT'>(
     'ALL'
   );
+  const [searchQuery, setSearchQuery] = useState('');
   const [regOpen, setRegOpen] = useState(false);
   const [regEmpId, setRegEmpId] = useState(
     store.persona.employeeId ?? store.employees[0]?.id ?? ''
@@ -98,13 +101,24 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
   const late = dateScopedLogs.filter((a) => a.status === 'LATE').length;
   const absent = dateScopedLogs.filter((a) => a.status === 'ABSENT').length;
 
-  const filtered = useMemo(
-    () =>
-      dateScopedLogs.filter((a) =>
-        statusFilter === 'ALL' ? true : a.status === statusFilter
-      ),
-    [dateScopedLogs, statusFilter]
-  );
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return dateScopedLogs.filter((a) => {
+      if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
+      if (!q) return true;
+      const emp = store.allTenantEmployees.find((e) => e.id === a.employeeId);
+      return (
+        (emp?.name ?? '').toLowerCase().includes(q) ||
+        (emp?.code ?? '').toLowerCase().includes(q) ||
+        (emp?.department ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [dateScopedLogs, searchQuery, statusFilter, store.allTenantEmployees]);
+
+  const attendanceRate =
+    dateScopedLogs.length > 0
+      ? Math.round(((present + wfh + late) / dateScopedLogs.length) * 100)
+      : 0;
 
   const headerDateLabel =
     selectedDate === 'ALL'
@@ -217,16 +231,33 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
       <KpiStrip
         compact
         items={[
-          { id: 'present', label: 'In Office (Present)', value: present, valueTone: 'ok' },
-          { id: 'wfh', label: 'Work From Home', value: wfh, valueTone: 'accent' },
-          { id: 'late', label: 'Late Check-In', value: late, valueTone: 'warn' },
-          { id: 'absent', label: 'Absent / On Leave', value: absent, valueTone: 'danger' },
+          {
+            id: 'present',
+            label: 'In Office (Present)',
+            value: present,
+            valueTone: 'ok',
+            sub: `${attendanceRate}% attendance rate`,
+          },
+          { id: 'wfh', label: 'Work From Home', value: wfh, valueTone: 'accent', sub: 'Remote shift' },
+          { id: 'late', label: 'Late Check-In', value: late, valueTone: 'warn', sub: 'After 09:45 IST' },
+          { id: 'absent', label: 'Absent / On Leave', value: absent, valueTone: 'danger', sub: 'Unmarked or leave' },
         ]}
       />
 
-      {/* Toolbar: Date Selector + Segmented Status Filter */}
+      {/* Toolbar: Date Selector + Segmented Status Filter + Search */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative min-w-[200px] max-w-[260px]">
+            <Search className="w-3.5 h-3.5 text-[#7b7f8a] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search employee or dept..."
+              aria-label="Search attendance records"
+              className="w-full h-[42px] pl-8.5 pr-3 border border-[#e6e7ea] text-[13px] text-[#14161c] focus:outline-none focus:border-[#2b8bf2]"
+            />
+          </div>
           <div className="inline-flex items-center border border-[#e6e7ea] h-[42px] px-2.5 bg-white gap-2">
             <Calendar className="w-3.5 h-3.5 text-[#2b8bf2] shrink-0" />
             <select
@@ -395,12 +426,14 @@ export function AttendanceModule({ store }: AttendanceModuleProps) {
                   const st = attendanceStatusMeta(att.status);
                   const canDecide = canDecideRegularization(att.employeeId);
                   return (
-                    <tr key={att.id} className="hover:bg-[#fafbfc]">
+                    <tr key={att.id} className="hover:bg-[#fafbfc] transition-colors">
                       <td className="py-3 px-4">
-                        <div className="font-medium text-[#14161c]">{emp?.name ?? 'Employee'}</div>
-                        <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-                          {emp?.code} · {emp?.department}
-                        </div>
+                        <EmployeeIdentity
+                          name={emp?.name ?? 'Employee'}
+                          code={emp?.code}
+                          subtitle={emp?.department}
+                          size="sm"
+                        />
                       </td>
                       <td className="py-3 px-4 text-[13px] text-[#14161c] tabular-nums whitespace-nowrap">
                         {formatIsoDateDisplay(att.date)}

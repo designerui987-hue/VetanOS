@@ -415,17 +415,32 @@ export function WorkspaceShell({
 
       {/* Bottom Identity + Utility Footer */}
       {!collapsed ? (
-        <div className="border-t border-[#e6e7ea] p-3.5 space-y-2">
-          <div className="px-1">
-            <div className="text-[13.5px] font-medium text-[#14161c] truncate">
-              {store.persona.name}
-            </div>
-            <div className="text-[12px] text-[#7b7f8a] truncate">{store.persona.roleLabel}</div>
-            {store.isLiveAuthenticated && (
-              <div className="text-[11px] text-[#2b8bf2] truncate mt-0.5">
-                {store.persona.email}
+        <div className="border-t border-[#e6e7ea] bg-[#fafbfc]/60 p-3.5 space-y-2.5">
+          <div className="flex items-center gap-2.5 px-1 min-w-0">
+            <span
+              aria-hidden="true"
+              className="w-8 h-8 rounded-full border border-[#cce2fc] bg-[#eef5fd] text-[#1f78dc] text-[11.5px] font-medium flex items-center justify-center shrink-0 select-none"
+            >
+              {store.persona.name
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean)
+                .slice(0, 2)
+                .map((p) => p[0])
+                .join('')
+                .toUpperCase() || 'VT'}
+            </span>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-medium text-[#14161c] truncate">
+                {store.persona.name}
               </div>
-            )}
+              <div className="text-[12px] text-[#7b7f8a] truncate">{store.persona.roleLabel}</div>
+              {store.isLiveAuthenticated && (
+                <div className="text-[11px] text-[#2b8bf2] truncate mt-0.5">
+                  {store.persona.email}
+                </div>
+              )}
+            </div>
           </div>
 
           {store.isDemoPreview ? (

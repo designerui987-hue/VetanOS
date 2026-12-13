@@ -49,10 +49,11 @@ import {
   Button,
   Card,
   ConfirmDialog,
+  EmployeeIdentity,
   EmptyState,
-  KpiStrip,
   ModalDialog,
   PageHeader,
+  SectionHeader,
   SegmentedControl,
   SkeletonKpiStrip,
   SlideOverDrawer,
@@ -545,31 +546,52 @@ export function LiveLeaveView({ userProfile }: LiveLeaveViewProps) {
       {loading && !balance && !error ? (
         <SkeletonKpiStrip count={4} />
       ) : !error && balanceConfigured && balance ? (
-        <div className="space-y-2">
-          <div className="text-[12.5px] text-[#7b7f8a]">
-            Authoritative {leaveYear} Leave Balances —{' '}
-            <strong className="text-[#14161c] font-medium">
-              {employeeNamesById.get(balance.employeeId) ?? balance.employeeId}
-            </strong>
-          </div>
-          <KpiStrip
-            compact
-            items={VALID_LEAVE_TYPES.map((code) => {
-              const b = balance.entitlements[code];
-              return {
-                id: code,
-                label: LEAVE_TYPE_LABELS[code],
-                labelRight: <span className="font-medium text-[#2b8bf2]">{code}</span>,
-                value: (
-                  <>
-                    {b.available}{' '}
-                    <span className="font-sans text-[14px] text-[#7b7f8a]">days</span>
-                  </>
-                ),
-                sub: `Allocated ${b.allocated}d · Used ${b.used}d · Pending ${b.pending}d`,
-              };
-            })}
+        <div className="space-y-3">
+          <SectionHeader
+            title={`Authoritative ${leaveYear} Leave Balances`}
+            badge={balance.employeeId}
+            subtitle={employeeNamesById.get(balance.employeeId) ?? balance.employeeId}
           />
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {VALID_LEAVE_TYPES.map((code) => {
+              const b = balance.entitlements[code];
+              const pct =
+                b.allocated > 0
+                  ? Math.min(100, Math.round((b.available / b.allocated) * 100))
+                  : 0;
+              return (
+                <Card key={code} padding="md" className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium text-[#14161c]">
+                      {LEAVE_TYPE_LABELS[code]}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#2b8bf2] bg-[#eef5fd] border border-[#cce2fc] px-2 py-0.5">
+                      {code}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-[28px] leading-none font-semibold text-[#14161c] tabular-nums tracking-tight">
+                      {b.available}
+                    </span>
+                    <span className="text-[13px] text-[#7b7f8a]">days available</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {b.allocated > 0 && (
+                      <div className="h-1.5 w-full bg-[#f1f3f5] overflow-hidden">
+                        <div
+                          className="h-full bg-[#2b8bf2] transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    )}
+                    <div className="text-[11.5px] text-[#7b7f8a] tabular-nums">
+                      Allocated {b.allocated}d · Used {b.used}d · Pending {b.pending}d
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
         </div>
       ) : !error ? (
         <Card variant="info" padding="md">
@@ -737,10 +759,12 @@ export function LiveLeaveView({ userProfile }: LiveLeaveViewProps) {
                           className="hover:bg-[#fafbfc] cursor-pointer"
                         >
                           <td className="py-3 px-4">
-                            <div className="font-medium text-[#14161c]">{empName}</div>
-                            <div className="text-[12px] text-[#7b7f8a] truncate max-w-[240px]">
-                              {req.reason}
-                            </div>
+                            <EmployeeIdentity
+                              name={empName}
+                              code={req.employeeId}
+                              subtitle={req.reason}
+                              size="sm"
+                            />
                           </td>
                           <td className="py-3 px-4">
                             <div className="text-[#14161c] font-medium">

@@ -68,7 +68,18 @@ export {
 };
 
 export type AppView = 'landing' | 'login' | 'workspace';
-export type WorkspaceModule = 'dashboard' | 'people' | 'attendance' | 'leave' | 'payroll';
+export type LiveWorkspaceModule = 'dashboard' | 'people' | 'attendance' | 'leave' | 'payroll';
+export type DemoOnlyWorkspaceModule =
+  | 'organization'
+  | 'recruitment'
+  | 'onboarding'
+  | 'performance'
+  | 'expenses'
+  | 'assets'
+  | 'documents'
+  | 'reports'
+  | 'settings';
+export type WorkspaceModule = LiveWorkspaceModule | DemoOnlyWorkspaceModule;
 
 export interface ToastMessage {
   id: string;
@@ -81,7 +92,39 @@ type PersistedData = SeedDataset;
 /** Dedicated localStorage keys strictly reserved for Demo Preview Mode. */
 export const DEMO_DATA_STORAGE_KEY = 'vetanos_demo_preview_hrms_v1';
 export const DEMO_SESSION_STORAGE_KEY = 'vetanos_demo_preview_session_v1';
-const VALID_MODULES: WorkspaceModule[] = ['dashboard', 'people', 'attendance', 'leave', 'payroll'];
+const LIVE_MODULES: readonly LiveWorkspaceModule[] = [
+  'dashboard',
+  'people',
+  'attendance',
+  'leave',
+  'payroll',
+];
+const VALID_MODULES: WorkspaceModule[] = [
+  ...LIVE_MODULES,
+  'organization',
+  'recruitment',
+  'onboarding',
+  'performance',
+  'expenses',
+  'assets',
+  'documents',
+  'reports',
+  'settings',
+];
+
+export function isDemoOnlyModule(moduleId: WorkspaceModule): moduleId is DemoOnlyWorkspaceModule {
+  return !(LIVE_MODULES as readonly string[]).includes(moduleId);
+}
+
+export function resolveModuleForMode(
+  moduleId: WorkspaceModule,
+  mode: SessionMode
+): WorkspaceModule {
+  if (mode === 'live' && isDemoOnlyModule(moduleId)) {
+    return 'dashboard';
+  }
+  return moduleId;
+}
 
 /**
  * Empty non-seeded dataset used whenever VetanOS is in Live Authentication mode
@@ -259,28 +302,30 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
 
   const setActiveModule = useCallback(
     (nextModule: WorkspaceModule) => {
-      setActiveModuleState(nextModule);
+      const safeModule = resolveModuleForMode(nextModule, sessionMode);
+      setActiveModuleState(safeModule);
       if (view === 'workspace') {
-        syncHash('workspace', nextModule);
+        syncHash('workspace', safeModule);
       }
     },
-    [syncHash, view]
+    [sessionMode, syncHash, view]
   );
 
   const openWorkspaceModule = useCallback(
     (nextModule: WorkspaceModule = 'dashboard') => {
-      setActiveModuleState(nextModule);
+      const safeModule = resolveModuleForMode(nextModule, sessionMode);
+      setActiveModuleState(safeModule);
       setViewState('workspace');
-      syncHash('workspace', nextModule);
+      syncHash('workspace', safeModule);
     },
-    [syncHash]
+    [sessionMode, syncHash]
   );
 
   useEffect(() => {
     const onHashChange = () => {
       const parsed = parseHashRoute();
       setViewState(parsed.view);
-      setActiveModuleState(parsed.activeModule);
+      setActiveModuleState(resolveModuleForMode(parsed.activeModule, sessionMode));
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);

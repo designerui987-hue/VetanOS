@@ -1,27 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  Briefcase,
   Building2,
   CalendarDays,
   ChevronDown,
+  ClipboardCheck,
   Clock,
   Command,
   ExternalLink,
+  FileText,
   FlaskConical,
   IndianRupee,
+  Laptop,
   LayoutDashboard,
   LogOut,
   Menu,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Receipt,
   RotateCcw,
   Search,
+  Settings,
   ShieldCheck,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
 import { PERSONAS } from '../data/vetanosSeed';
 import { useRbac } from '../hooks/useRbac';
+import type { RbacModule } from '../rbac';
 import { HrmsStore, WorkspaceModule } from '../state/useHrmsStore';
 import { ModalDialog, PopoverMenu } from './ui';
 
@@ -34,25 +43,61 @@ interface WorkspaceShellProps {
 
 const SIDEBAR_PREF_KEY = 'vetanos_sidebar_collapsed_v1';
 
+const MODULE_RBAC_MAP: Record<WorkspaceModule, RbacModule> = {
+  dashboard: 'dashboard',
+  people: 'people',
+  organization: 'people',
+  onboarding: 'people',
+  documents: 'people',
+  attendance: 'attendance',
+  leave: 'leave',
+  recruitment: 'people',
+  performance: 'people',
+  expenses: 'payroll',
+  assets: 'people',
+  payroll: 'payroll',
+  reports: 'dashboard',
+  settings: 'administration',
+};
+
 const NAV_ITEMS: Array<{
   id: WorkspaceModule;
   label: string;
   section: string;
+  demoOnly?: boolean;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'dashboard', label: 'Overview', section: 'Workspace', icon: LayoutDashboard },
   { id: 'people', label: 'People & Org', section: 'Core HR', icon: Users },
+  { id: 'organization', label: 'Organization', section: 'Core HR', demoOnly: true, icon: Network },
+  { id: 'onboarding', label: 'Onboarding', section: 'Core HR', demoOnly: true, icon: ClipboardCheck },
+  { id: 'documents', label: 'Documents', section: 'Core HR', demoOnly: true, icon: FileText },
   { id: 'attendance', label: 'Attendance', section: 'Time & Leave', icon: Clock },
   { id: 'leave', label: 'Leave & Holidays', section: 'Time & Leave', icon: CalendarDays },
-  { id: 'payroll', label: 'India Payroll', section: 'Finance', icon: IndianRupee },
+  { id: 'recruitment', label: 'Recruitment', section: 'Talent & Ops', demoOnly: true, icon: Briefcase },
+  { id: 'performance', label: 'Performance', section: 'Talent & Ops', demoOnly: true, icon: TrendingUp },
+  { id: 'expenses', label: 'Expenses', section: 'Talent & Ops', demoOnly: true, icon: Receipt },
+  { id: 'assets', label: 'Assets', section: 'Talent & Ops', demoOnly: true, icon: Laptop },
+  { id: 'payroll', label: 'India Payroll', section: 'Finance & Insights', icon: IndianRupee },
+  { id: 'reports', label: 'Reports & Analytics', section: 'Finance & Insights', demoOnly: true, icon: TrendingUp },
+  { id: 'settings', label: 'Company Settings', section: 'Administration', demoOnly: true, icon: Settings },
 ];
 
 const MODULE_TITLES: Record<WorkspaceModule, string> = {
   dashboard: 'Executive Overview',
   people: 'People & Org Chart',
+  organization: 'Organization Structure',
+  onboarding: 'Employee Onboarding',
+  documents: 'Employee Documents',
   attendance: 'Attendance & Shifts',
-  leave: 'Leave & Holidays',
+  leave: 'Leave & Holiday Calendar',
+  recruitment: 'Recruitment Pipeline',
+  performance: 'Performance & OKRs',
+  expenses: 'Expense Claims',
+  assets: 'IT & Asset Inventory',
   payroll: 'India Payroll Pipeline',
+  reports: 'Reports & Analytics',
+  settings: 'Company Settings & Roles',
 };
 
 export function WorkspaceShell({
@@ -77,15 +122,20 @@ export function WorkspaceShell({
 
   const rbac = useRbac(store.isDemoPreview ? store.persona : null);
   const visibleNavItems = useMemo(
-    () => NAV_ITEMS.filter((item) => rbac.canAccessModule(item.id)),
-    [rbac]
+    () =>
+      NAV_ITEMS.filter(
+        (item) =>
+          (!item.demoOnly || store.isDemoPreview) &&
+          rbac.canAccessModule(MODULE_RBAC_MAP[item.id])
+      ),
+    [rbac, store.isDemoPreview]
   );
   const canSearchEmployees =
     rbac.can('people.view_directory') ||
     rbac.can('people.view_team') ||
     rbac.can('people.view_all');
   const canClockInOut = rbac.can('attendance.check_in');
-  const activeModuleAuthorized = rbac.canAccessModule(store.activeModule);
+  const activeModuleAuthorized = rbac.canAccessModule(MODULE_RBAC_MAP[store.activeModule]);
 
   const unreadCount = store.notifications.filter((n) => !n.read).length;
 

@@ -32,6 +32,32 @@ import {
   ReviewAttendanceCorrectionInput,
 } from './attendance/types';
 import {
+  LeaveCoreDependencies,
+  LeaveCoreError,
+  executeApplyLeave,
+  executeCancelLeave,
+  executeDeleteTenantHoliday,
+  executeGetLeaveDashboard,
+  executeListLeaveRequests,
+  executeReviewLeave,
+  executeUpsertLeaveEntitlement,
+  executeUpsertTenantHoliday,
+} from './leave/leaveCore';
+import {
+  ApplyLeaveInput,
+  CancelLeaveInput,
+  DeleteTenantHolidayInput,
+  GetLeaveDashboardInput,
+  LeaveBalanceDoc,
+  LeaveRequestDoc,
+  ListLeaveRequestsInput,
+  ReviewLeaveInput,
+  TenantHolidayDoc,
+  UpsertLeaveEntitlementInput,
+  UpsertTenantHolidayInput,
+  createEmptyEntitlementMap,
+} from './leave/types';
+import {
   CallerAuthContext,
   ProvisionEmployeeInput,
   ProvisioningError,
@@ -1540,6 +1566,385 @@ export const completeEmployeeActivation = onCall<Record<string, never>>(
       );
     } catch (err: unknown) {
       mapAttendanceError(err, 'An unexpected error occurred while completing account activation.');
+    }
+  }
+);
+
+function mapLeaveError(err: unknown, fallbackMessage: string): never {
+  if (err instanceof LeaveCoreError || err instanceof ProvisioningError) {
+    throw new HttpsError(err.code, err.message);
+  }
+  throw new HttpsError('internal', fallbackMessage);
+}
+
+function parseFirestoreLeaveRequestDoc(
+  id: string,
+  data: Record<string, unknown>
+): LeaveRequestDoc {
+  return {
+    leaveId: typeof data.leaveId === 'string' ? data.leaveId : id,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    requesterUid: typeof data.requesterUid === 'string' ? data.requesterUid : '',
+    leaveType: (data.leaveType as LeaveRequestDoc['leaveType']) ?? 'PL',
+    fromDate: typeof data.fromDate === 'string' ? data.fromDate : '',
+    toDate: typeof data.toDate === 'string' ? data.toDate : '',
+    dayUnit: (data.dayUnit as LeaveRequestDoc['dayUnit']) ?? 'FULL_DAY',
+    halfDaySession: (data.halfDaySession as LeaveRequestDoc['halfDaySession']) ?? null,
+    days: typeof data.days === 'number' ? data.days : 0,
+    leaveYear: typeof data.leaveYear === 'number' ? data.leaveYear : 0,
+    reason: typeof data.reason === 'string' ? data.reason : '',
+    status: (data.status as LeaveRequestDoc['status']) ?? 'PENDING',
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+    reviewedByUid: typeof data.reviewedByUid === 'string' ? data.reviewedByUid : null,
+    reviewedByRole: (data.reviewedByRole as LeaveRequestDoc['reviewedByRole']) ?? null,
+    reviewedAt: typeof data.reviewedAt === 'string' ? data.reviewedAt : null,
+    reviewComment: typeof data.reviewComment === 'string' ? data.reviewComment : null,
+    cancelledByUid: typeof data.cancelledByUid === 'string' ? data.cancelledByUid : null,
+    cancelledAt: typeof data.cancelledAt === 'string' ? data.cancelledAt : null,
+    cancellationReason: typeof data.cancellationReason === 'string' ? data.cancellationReason : null,
+    idempotencyKey: typeof data.idempotencyKey === 'string' ? data.idempotencyKey : null,
+  };
+}
+
+function parseFirestoreLeaveBalanceDoc(
+  id: string,
+  data: Record<string, unknown>
+): LeaveBalanceDoc {
+  const base = createEmptyEntitlementMap();
+  const rawEnt =
+    data.entitlements && typeof data.entitlements === 'object'
+      ? (data.entitlements as Record<string, Record<string, unknown>>)
+      : {};
+  for (const key of ['PL', 'CL', 'SL', 'CO'] as const) {
+    const b = rawEnt[key];
+    if (b && typeof b === 'object') {
+      base[key] = {
+        allocated: typeof b.allocated === 'number' ? b.allocated : 0,
+        used: typeof b.used === 'number' ? b.used : 0,
+        pending: typeof b.pending === 'number' ? b.pending : 0,
+        available: typeof b.available === 'number' ? b.available : 0,
+      };
+    }
+  }
+  return {
+    balanceId: typeof data.balanceId === 'string' ? data.balanceId : id,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    leaveYear: typeof data.leaveYear === 'number' ? data.leaveYear : 0,
+    entitlements: base,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+  };
+}
+
+function parseFirestoreHolidayDoc(
+  id: string,
+  data: Record<string, unknown>
+): TenantHolidayDoc {
+  return {
+    holidayId: typeof data.holidayId === 'string' ? data.holidayId : id,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    date: typeof data.date === 'string' ? data.date : '',
+    name: typeof data.name === 'string' ? data.name : '',
+    state: typeof data.state === 'string' ? data.state : 'National',
+    optional: Boolean(data.optional),
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+    createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',
+  };
+}
+
+function buildLeaveDeps(): LeaveCoreDependencies {
+  const db = getNamedFirestore();
+  return {
+    getUserProfile: fetchStoredUserProfile,
+    getTenantById: fetchStoredTenantRecord,
+    getDirectReportEmployeeIds: async (tenantId: string, managerEmployeeId: string) => {
+      const q: Query = db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .where('managerId', '==', managerEmployeeId);
+      const docs = await fetchAllMatchingDocs(q, 500);
+      const uniqueIds = new Set<string>();
+      for (const d of docs) {
+        const empId = d.get('employeeId');
+        const resolved = typeof empId === 'string' && empId.trim() ? empId.trim() : d.id;
+        if (resolved) uniqueIds.add(resolved);
+      }
+      return Array.from(uniqueIds).sort((a, b) => a.localeCompare(b));
+    },
+    isTeamHierarchyReady: async (tenantId: string) => {
+      const snap = await db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .limit(1)
+        .get();
+      return !snap.empty;
+    },
+    employeeExistsInTenant: async (tenantId: string, employeeId: string) => {
+      const snap = await db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .where('employeeId', '==', employeeId)
+        .limit(1)
+        .get();
+      return !snap.empty;
+    },
+    runTransaction: async (fn) =>
+      db.runTransaction(async (tx) =>
+        fn({
+          getLeaveRequest: async (leaveId: string) => {
+            const snap = await tx.get(db.collection('leaves').doc(leaveId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreLeaveRequestDoc(snap.id, data) : null;
+          },
+          setLeaveRequest: async (request: LeaveRequestDoc) => {
+            tx.set(db.collection('leaves').doc(request.leaveId), { ...request });
+          },
+          findEmployeeLeaveRequests: async (tenantId: string, employeeId: string) => {
+            const snap = await tx.get(
+              db
+                .collection('leaves')
+                .where('tenantId', '==', tenantId)
+                .where('employeeId', '==', employeeId)
+            );
+            return snap.docs.map((d) => parseFirestoreLeaveRequestDoc(d.id, d.data()));
+          },
+          getLeaveBalance: async (balanceId: string) => {
+            const snap = await tx.get(db.collection('leaveBalances').doc(balanceId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreLeaveBalanceDoc(snap.id, data) : null;
+          },
+          setLeaveBalance: async (balance: LeaveBalanceDoc) => {
+            tx.set(db.collection('leaveBalances').doc(balance.balanceId), { ...balance });
+          },
+          getHoliday: async (holidayId: string) => {
+            const snap = await tx.get(db.collection('holidays').doc(holidayId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreHolidayDoc(snap.id, data) : null;
+          },
+          setHoliday: async (holiday: TenantHolidayDoc) => {
+            tx.set(db.collection('holidays').doc(holiday.holidayId), { ...holiday });
+          },
+          deleteHoliday: async (holidayId: string) => {
+            tx.delete(db.collection('holidays').doc(holidayId));
+          },
+          listHolidaysForYear: async (tenantId: string, year: number) => {
+            const snap = await tx.get(
+              db
+                .collection('holidays')
+                .where('tenantId', '==', tenantId)
+                .where('date', '>=', `${year}-01-01`)
+                .where('date', '<=', `${year}-12-31`)
+            );
+            return snap.docs
+              .map((d) => parseFirestoreHolidayDoc(d.id, d.data()))
+              .sort((a, b) => a.date.localeCompare(b.date));
+          },
+          writeAuditEvent: async (event) => {
+            const auditRef = db.collection('auditLogs').doc();
+            tx.set(auditRef, {
+              ...event,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+        })
+      ),
+    queryLeaveRequests: async ({
+      tenantId,
+      employeeIds,
+      status,
+      fromDate,
+      toDate,
+      limit: maxLimit,
+      cursor,
+    }) => {
+      let q: Query = db.collection('leaves').where('tenantId', '==', tenantId);
+      if (employeeIds && employeeIds.length === 1) {
+        q = q.where('employeeId', '==', employeeIds[0]);
+      } else if (status) {
+        q = q.where('status', '==', status);
+      }
+      const docs = await fetchAllMatchingDocs(q);
+      const allowedSet = employeeIds ? new Set(employeeIds) : null;
+      const filtered = docs
+        .map((d) => parseFirestoreLeaveRequestDoc(d.id, d.data()))
+        .filter((r) => {
+          if (r.tenantId !== tenantId) return false;
+          if (allowedSet && !allowedSet.has(r.employeeId)) return false;
+          if (status && r.status !== status) return false;
+          if (fromDate && r.toDate < fromDate) return false;
+          if (toDate && r.fromDate > toDate) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const byFrom = b.fromDate.localeCompare(a.fromDate);
+          if (byFrom !== 0) return byFrom;
+          const byCreated = b.createdAt.localeCompare(a.createdAt);
+          return byCreated !== 0 ? byCreated : a.leaveId.localeCompare(b.leaveId);
+        });
+      const page = paginateSortedByCursor(filtered, (r) => r.leaveId, maxLimit, cursor);
+      return { requests: page.items, nextCursor: page.nextCursor };
+    },
+    getLeaveBalanceReadonly: async (balanceId: string) => {
+      const snap = await db.collection('leaveBalances').doc(balanceId).get();
+      if (!snap.exists) return null;
+      const data = snap.data();
+      return data ? parseFirestoreLeaveBalanceDoc(snap.id, data) : null;
+    },
+    listHolidaysReadonly: async (tenantId: string, year: number) => {
+      const snap = await db
+        .collection('holidays')
+        .where('tenantId', '==', tenantId)
+        .where('date', '>=', `${year}-01-01`)
+        .where('date', '<=', `${year}-12-31`)
+        .get();
+      return snap.docs
+        .map((d) => parseFirestoreHolidayDoc(d.id, d.data()))
+        .sort((a, b) => a.date.localeCompare(b.date));
+    },
+    listOnLeaveTodayReadonly: async (tenantId: string, serverDate: string, employeeIds: string[] | null) => {
+      const snap = await db
+        .collection('leaves')
+        .where('tenantId', '==', tenantId)
+        .where('status', '==', 'APPROVED')
+        .get();
+      const allowedSet = employeeIds ? new Set(employeeIds) : null;
+      return snap.docs
+        .map((d) => parseFirestoreLeaveRequestDoc(d.id, d.data()))
+        .filter(
+          (r) =>
+            r.tenantId === tenantId &&
+            (!allowedSet || allowedSet.has(r.employeeId)) &&
+            r.fromDate <= serverDate &&
+            r.toDate >= serverDate
+        );
+    },
+    generateLeaveId: () => `lv_${randomUUID()}`,
+  };
+}
+
+export const getLeaveDashboard = onCall<Partial<GetLeaveDashboardInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeGetLeaveDashboard(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while loading the leave dashboard.');
+    }
+  }
+);
+
+export const applyLeave = onCall<Partial<ApplyLeaveInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeApplyLeave(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while submitting the leave request.');
+    }
+  }
+);
+
+export const cancelLeave = onCall<Partial<CancelLeaveInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeCancelLeave(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while cancelling the leave request.');
+    }
+  }
+);
+
+export const reviewLeaveRequest = onCall<Partial<ReviewLeaveInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeReviewLeave(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while reviewing the leave request.');
+    }
+  }
+);
+
+export const listLeaveRequests = onCall<Partial<ListLeaveRequestsInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListLeaveRequests(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while listing leave requests.');
+    }
+  }
+);
+
+export const upsertLeaveEntitlement = onCall<Partial<UpsertLeaveEntitlementInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeUpsertLeaveEntitlement(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while updating leave entitlements.');
+    }
+  }
+);
+
+export const upsertTenantHoliday = onCall<Partial<UpsertTenantHolidayInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeUpsertTenantHoliday(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while saving the tenant holiday.');
+    }
+  }
+);
+
+export const deleteTenantHoliday = onCall<Partial<DeleteTenantHolidayInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeDeleteTenantHoliday(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildLeaveDeps()
+      );
+    } catch (err: unknown) {
+      mapLeaveError(err, 'An unexpected error occurred while deleting the tenant holiday.');
     }
   }
 );

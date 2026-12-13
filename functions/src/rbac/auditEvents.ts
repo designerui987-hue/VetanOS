@@ -29,6 +29,12 @@ export type AuditEventType =
   | 'attendance.correction_requested'
   | 'attendance.correction_approved'
   | 'attendance.correction_rejected'
+  | 'leave.applied'
+  | 'leave.cancelled'
+  | 'leave.approved'
+  | 'leave.rejected'
+  | 'leave.entitlement_updated'
+  | 'leave.holiday_updated'
   | 'payroll.reviewed'
   | 'payroll.approved'
   | 'payroll.locked'
@@ -52,7 +58,10 @@ export interface AuditEventTarget {
     | 'user'
     | 'payroll_run'
     | 'attendance_record'
-    | 'attendance_correction';
+    | 'attendance_correction'
+    | 'leave_request'
+    | 'leave_balance'
+    | 'leave_holiday';
   resourceId: string;
   tenantId: string;
   employeeId?: string;

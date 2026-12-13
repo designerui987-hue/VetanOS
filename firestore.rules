@@ -280,6 +280,14 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /leaveBalances/{balanceId} {
+      allow read, write: if false;
+    }
+
+    match /holidays/{holidayId} {
+      allow read, write: if false;
+    }
+
     match /payroll/{runId} {
       allow read, write: if false;
     }

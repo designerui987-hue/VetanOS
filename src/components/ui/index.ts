@@ -1,3 +1,7 @@
+export { Button } from './Button';
+export type { ButtonSize, ButtonVariant } from './Button';
+export { Card } from './Card';
+export type { CardVariant } from './Card';
 export { ConfirmDialog } from './ConfirmDialog';
 export { DataTable } from './DataTable';
 export type { DataTableColumn } from './DataTable';

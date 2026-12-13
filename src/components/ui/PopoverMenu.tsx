@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 
 interface PopoverMenuProps {
   open: boolean;
@@ -47,15 +48,21 @@ export function PopoverMenu({
   return (
     <div ref={containerRef} className="relative">
       {trigger}
-      {open && (
-        <div
-          className={`absolute ${
-            align === 'left' ? 'left-0' : 'right-0'
-          } top-[calc(100%+6px)] bg-white border border-[#e6e7ea] shadow-[0_20px_44px_rgba(20,22,28,0.14)] z-40 ${panelClassName}`}
-        >
-          {children}
-        </div>
-      )}
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: -4, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
+            className={`absolute ${
+              align === 'left' ? 'left-0' : 'right-0'
+            } top-[calc(100%+6px)] bg-white border border-[#e6e7ea] shadow-[var(--shadow-popover)] z-40 ${panelClassName}`}
+          >
+            {children}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

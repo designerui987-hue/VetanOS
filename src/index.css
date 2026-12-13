@@ -12,6 +12,16 @@
   --surface: #f7f8fa;
   --backdrop: #bdbdbd;
   --ease: cubic-bezier(.2, .8, .2, 1);
+  --dur-fast: 140ms;
+  --dur-base: 180ms;
+  --dur-drawer: 220ms;
+  --shadow-card: 0 1px 2px rgba(20, 22, 28, 0.04);
+  --shadow-popover: 0 20px 44px rgba(20, 22, 28, 0.14);
+  --shadow-modal: 0 24px 60px rgba(20, 22, 28, 0.22);
+  --z-sticky: 20;
+  --z-popover: 40;
+  --z-modal: 50;
+  --z-toast: 60;
   --ok: #16a34a;
   --warn: #d97706;
   --danger: #dc2626;

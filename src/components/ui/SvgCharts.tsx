@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 
 export interface BarChartDatum {
   label: string;
@@ -41,9 +42,11 @@ export function BarChartCard({
                 </span>
               </div>
               <div className="h-[8px] w-full bg-[#f1f3f5] overflow-hidden">
-                <div
-                  className="h-full bg-[#2b8bf2] transition-all duration-300"
-                  style={{ width: `${pct}%` }}
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${pct}%` }}
+                  transition={{ duration: 0.5, ease: [0.2, 0.8, 0.2, 1] }}
+                  className="h-full bg-[#2b8bf2]"
                 />
               </div>
             </div>

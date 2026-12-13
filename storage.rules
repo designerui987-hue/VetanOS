@@ -1,23 +1,63 @@
 rules_version = '2';
 
-// VetanOS Firebase Storage Security Rules (TASK 06.17)
-// Tenant- and employee-scoped profile photo isolation.
-// Note: Firebase Storage deployment requires configuring `storage` in firebase.json
-// and enabling Firebase Storage in the target Firebase project.
+// VetanOS Firebase Storage Security Rules (TASK 06.18)
+// Strict tenant- and employee-scoped profile photo isolation.
+// - No public reads or writes.
+// - No cross-tenant reads or writes.
+// - Employees may read, upload, replace, and delete ONLY their own profile photo.
+// - Authorized Tenant HR/Admin roles may read profile photos strictly within their own tenant.
+// - Only JPEG, PNG, and WebP images up to 2 MB are permitted.
 service firebase.storage {
   match /b/{bucket}/o {
-    match /tenants/{tenantId}/employees/{employeeId}/profile/{fileName} {
-      allow read: if request.auth != null
+    function isSignedInVerified() {
+      return request.auth != null
         && request.auth.token.email_verified == true;
+    }
 
-      allow write: if request.auth != null
-        && request.auth.token.email_verified == true
+    function callerUserDoc() {
+      return firestore.get(
+        /databases/ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179/documents/users/$(request.auth.uid)
+      ).data;
+    }
+
+    function isActiveTenantMember(tenantId) {
+      let user = callerUserDoc();
+      return user != null
+        && user.status == 'ACTIVE'
+        && user.tenantId == tenantId;
+    }
+
+    function isOwnerEmployee(tenantId, employeeId) {
+      let user = callerUserDoc();
+      return isActiveTenantMember(tenantId)
+        && user.employeeId == employeeId;
+    }
+
+    function isTenantHrAdmin(tenantId) {
+      let user = callerUserDoc();
+      return isActiveTenantMember(tenantId)
+        && user.role in [
+          'SUPER_ADMIN',
+          'TENANT_OWNER',
+          'HR_ADMIN',
+          'HR_EXECUTIVE',
+          'TENANT_ADMIN'
+        ];
+    }
+
+    match /tenants/{tenantId}/employees/{employeeId}/profile/{fileName} {
+      allow read: if isSignedInVerified()
+        && (isOwnerEmployee(tenantId, employeeId) || isTenantHrAdmin(tenantId));
+
+      allow create, update: if isSignedInVerified()
+        && isOwnerEmployee(tenantId, employeeId)
         && request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 2 * 1024 * 1024
-        && request.resource.contentType.matches('image/(jpeg|png|webp)')
-        && firestore.get(/databases/ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179/documents/users/$(request.auth.uid)).data.tenantId == tenantId
-        && firestore.get(/databases/ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179/documents/users/$(request.auth.uid)).data.employeeId == employeeId
-        && firestore.get(/databases/ai-studio-hrms-caa2d45c-3d76-4071-9100-6e6c74b7a179/documents/users/$(request.auth.uid)).data.status == 'ACTIVE';
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+
+      allow delete: if isSignedInVerified()
+        && isOwnerEmployee(tenantId, employeeId);
     }
 
     match /{allPaths=**} {

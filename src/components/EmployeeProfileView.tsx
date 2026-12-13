@@ -82,8 +82,10 @@ interface EmployeeProfileViewProps {
   mode: 'demo' | 'live';
   profile: PersonalProfileData;
   documents?: PersonalProfileDocumentItem[];
+  storageConfigured?: boolean;
   onSavePersonalInfo: (patch: PersonalProfileEditPatch) => Promise<void> | void;
   onSavePhotoDemo?: (dataUrl: string | null) => void;
+  onSavePhotoLive?: (file: File | null, onProgress: (percent: number) => void) => Promise<void>;
   onOpenPayslips?: () => void;
   onOpenDocuments?: () => void;
 }
@@ -99,8 +101,10 @@ export function EmployeeProfileView({
   mode,
   profile,
   documents = [],
+  storageConfigured = false,
   onSavePersonalInfo,
   onSavePhotoDemo,
+  onSavePhotoLive,
   onOpenPayslips,
   onOpenDocuments,
 }: EmployeeProfileViewProps) {
@@ -115,9 +119,13 @@ export function EmployeeProfileView({
   const [address, setAddress] = useState(profile.address ?? '');
   const [emergencyContact, setEmergencyContact] = useState(profile.emergencyContact ?? '');
 
-  // Demo-only photo upload preview state
+  // Photo upload preview & progress state (Demo local-only or Live Firebase Storage)
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [photoPreview, setPhotoPreview] = useState<string | null>(profile.avatarDataUrl ?? null);
+  const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
+  const [photoRemoved, setPhotoRemoved] = useState(false);
+  const [photoSaving, setPhotoSaving] = useState(false);
+  const [photoProgress, setPhotoProgress] = useState<number>(0);
   const [photoError, setPhotoError] = useState('');
 
   const openEditModal = () => {
@@ -157,9 +165,12 @@ export function EmployeeProfileView({
     const err = validateProfilePhotoFile(file);
     if (err) {
       setPhotoError(err);
+      setSelectedPhotoFile(null);
       return;
     }
     setPhotoError('');
+    setSelectedPhotoFile(file);
+    setPhotoRemoved(false);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -170,6 +181,46 @@ export function EmployeeProfileView({
       setPhotoError('Failed to read the selected image file. Please try again.');
     };
     reader.readAsDataURL(file);
+  };
+
+  const canManagePhoto =
+    (mode === 'demo' && Boolean(onSavePhotoDemo)) ||
+    (mode === 'live' && Boolean(onSavePhotoLive));
+
+  const handleSavePhoto = async () => {
+    if (photoSaving) return;
+    if (mode === 'demo' && onSavePhotoDemo) {
+      onSavePhotoDemo(photoPreview);
+      setPhotoModalOpen(false);
+      return;
+    }
+    if (mode === 'live' && onSavePhotoLive) {
+      if (!storageConfigured) {
+        setPhotoError(
+          'Firebase Storage is not configured for this environment. Contact your administrator.'
+        );
+        return;
+      }
+      if (!selectedPhotoFile && !photoRemoved) {
+        setPhotoModalOpen(false);
+        return;
+      }
+      setPhotoSaving(true);
+      setPhotoProgress(0);
+      setPhotoError('');
+      try {
+        await onSavePhotoLive(photoRemoved ? null : selectedPhotoFile, setPhotoProgress);
+        setPhotoModalOpen(false);
+      } catch (err) {
+        setPhotoError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to update your profile photograph. Please retry.'
+        );
+      } finally {
+        setPhotoSaving(false);
+      }
+    }
   };
 
   return (
@@ -183,12 +234,15 @@ export function EmployeeProfileView({
         title="My Profile"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {mode === 'demo' && onSavePhotoDemo && (
+            {canManagePhoto && (
               <Button
                 variant="secondary"
                 size="md"
                 onClick={() => {
                   setPhotoPreview(profile.avatarDataUrl ?? null);
+                  setSelectedPhotoFile(null);
+                  setPhotoRemoved(false);
+                  setPhotoProgress(0);
                   setPhotoError('');
                   setPhotoModalOpen(true);
                 }}
@@ -408,7 +462,7 @@ export function EmployeeProfileView({
           {documents.length === 0 ? (
             <div className="p-4 border border-[#e6e7ea] bg-[#fafbfc] text-[13px] text-[#7b7f8a]">
               {mode === 'live'
-                ? 'No employee document records are available in Live mode yet.'
+                ? 'Employee document vault is not yet enabled in Live mode. Personal and policy documents will appear here once tenant-scoped document storage is provisioned.'
                 : 'No personal documents or policies assigned yet.'}
             </div>
           ) : (
@@ -538,15 +592,35 @@ export function EmployeeProfileView({
         </form>
       </ModalDialog>
 
-      {/* Demo Preview Photo Update Modal */}
-      {mode === 'demo' && onSavePhotoDemo && (
+      {/* Profile Photo Update Modal (Demo local-only or Live Firebase Storage) */}
+      {canManagePhoto && (
         <ModalDialog
           open={photoModalOpen}
-          onClose={() => setPhotoModalOpen(false)}
-          title="Update Profile Photograph (Demo Preview)"
-          subtitle="Stored locally in Demo browser state only. JPEG, PNG, or WebP up to 2 MB."
+          onClose={() => {
+            if (!photoSaving) setPhotoModalOpen(false);
+          }}
+          title={
+            mode === 'demo'
+              ? 'Update Profile Photograph (Demo Preview)'
+              : 'Update Profile Photograph'
+          }
+          subtitle={
+            mode === 'demo'
+              ? 'Stored locally in Demo browser state only. JPEG, PNG, or WebP up to 2 MB.'
+              : 'Uploaded privately to your employee Storage folder. JPEG, PNG, or WebP up to 2 MB.'
+          }
         >
           <div className="space-y-4">
+            {mode === 'live' && !storageConfigured && (
+              <div className="p-3 bg-[#fff7ed] border border-[#fed7aa] text-[12.5px] text-[#9a3412] flex items-start gap-2">
+                <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Firebase Storage is not configured in this environment. Profile photo uploads are
+                  unavailable until Storage is enabled.
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center gap-4">
               {photoPreview ? (
                 <img
@@ -565,23 +639,28 @@ export function EmployeeProfileView({
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   onChange={handlePhotoFileChange}
+                  disabled={photoSaving || (mode === 'live' && !storageConfigured)}
                   className="hidden"
                 />
                 <div className="flex flex-wrap gap-2">
                   <Button
                     variant="secondary"
                     size="sm"
+                    disabled={photoSaving || (mode === 'live' && !storageConfigured)}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Camera className="w-3.5 h-3.5" />
-                    <span>Select Image</span>
+                    <span>{photoPreview ? 'Replace Image' : 'Select Image'}</span>
                   </Button>
                   {photoPreview && (
                     <Button
                       variant="danger"
                       size="sm"
+                      disabled={photoSaving}
                       onClick={() => {
                         setPhotoPreview(null);
+                        setSelectedPhotoFile(null);
+                        setPhotoRemoved(true);
                         setPhotoError('');
                       }}
                     >
@@ -593,6 +672,21 @@ export function EmployeeProfileView({
               </div>
             </div>
 
+            {photoSaving && mode === 'live' && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-[12px] text-[#7b7f8a]">
+                  <span>Uploading to secure Storage...</span>
+                  <span className="tabular-nums">{photoProgress}%</span>
+                </div>
+                <div className="w-full h-1.5 bg-[#f1f5f9] overflow-hidden">
+                  <div
+                    className="h-full bg-[#2b8bf2] transition-all duration-150"
+                    style={{ width: `${photoProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {photoError && (
               <div role="alert" className="text-[12.5px] text-[#dc2626]">
                 {photoError}
@@ -600,18 +694,26 @@ export function EmployeeProfileView({
             )}
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" size="md" onClick={() => setPhotoModalOpen(false)}>
+              <Button
+                variant="secondary"
+                size="md"
+                disabled={photoSaving}
+                onClick={() => setPhotoModalOpen(false)}
+              >
                 Cancel
               </Button>
               <Button
                 variant="primary"
                 size="md"
-                onClick={() => {
-                  onSavePhotoDemo(photoPreview);
-                  setPhotoModalOpen(false);
-                }}
+                loading={photoSaving}
+                disabled={
+                  photoSaving ||
+                  (mode === 'live' && !storageConfigured) ||
+                  (mode === 'live' && !selectedPhotoFile && !photoRemoved)
+                }
+                onClick={() => void handleSavePhoto()}
               >
-                Save Photo
+                {photoError && mode === 'live' ? 'Retry Upload' : 'Save Photo'}
               </Button>
             </div>
           </div>

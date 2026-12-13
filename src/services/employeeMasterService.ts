@@ -36,6 +36,7 @@ export interface EmployeeDirectoryDto {
   phone?: string | null;
   address?: string | null;
   emergencyContact?: string | null;
+  photoPath?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -187,6 +188,7 @@ export interface UpdateOwnPersonalProfileRequest {
   phone?: string | null;
   address?: string | null;
   emergencyContact?: string | null;
+  photoPath?: string | null;
 }
 
 export async function callUpdateOwnPersonalProfile(

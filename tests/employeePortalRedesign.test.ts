@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
   executeUpdateOwnPersonalProfile,
@@ -25,6 +27,12 @@ import {
   isWorkspaceModuleAuthorized,
 } from '../src/rbac/moduleAccess';
 import { scopeDemoEmployeesForPrincipal } from '../src/services/peopleDashboardService';
+import {
+  buildEmployeeProfilePhotoPath,
+  deleteEmployeeProfilePhoto,
+  isAuthorizedEmployeePhotoPath,
+  uploadEmployeeProfilePhoto,
+} from '../src/services/profilePhotoService';
 
 function createSelfProfileHarness() {
   const tenants = new Map<string, TenantRecord>([
@@ -308,5 +316,154 @@ describe('TASK 06.17 — Employee Portal Redesign & Self-Service Isolation', () 
       (d) => d.ownerName === employeePersona.name || d.category === 'POLICY'
     );
     assert.ok(scopedDocs.every((d) => d.ownerName === employeePersona.name || d.category === 'POLICY'));
+  });
+
+  it('validates photoPath ownership on executeUpdateOwnPersonalProfile and omits personal values from audit logs', async () => {
+    const { deps, caller, auditLogs } = createSelfProfileHarness();
+
+    const validPath = 'tenants/meridian-cloud/employees/MC-1042/profile/avatar-1700000000.png';
+    const updated = await executeUpdateOwnPersonalProfile(
+      caller,
+      { photoPath: validPath, phone: '+91 98765 43210' },
+      deps
+    );
+    assert.equal(updated.photoPath, validPath);
+    assert.equal(auditLogs.length, 1);
+    const serializedAudit = JSON.stringify(auditLogs[0]);
+    assert.equal(serializedAudit.includes('+91 98765 43210'), false);
+    assert.equal(serializedAudit.includes(validPath), false);
+
+    // Rejects another employee's Storage path
+    await assert.rejects(
+      () =>
+        executeUpdateOwnPersonalProfile(
+          caller,
+          { photoPath: 'tenants/meridian-cloud/employees/MC-9999/profile/avatar.png' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+
+    // Rejects path traversal
+    await assert.rejects(
+      () =>
+        executeUpdateOwnPersonalProfile(
+          caller,
+          { photoPath: 'tenants/meridian-cloud/employees/MC-1042/profile/../MC-9999/avatar.png' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'invalid-argument'
+    );
+
+    // Rejects salary modification
+    await assert.rejects(
+      () =>
+        executeUpdateOwnPersonalProfile(
+          caller,
+          { salary: 9999999 } as Record<string, unknown>,
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+  });
+
+  it('denies unauthenticated, unverified, inactive, and suspended-tenant callers on executeUpdateOwnPersonalProfile', async () => {
+    const { deps, caller } = createSelfProfileHarness();
+
+    await assert.rejects(
+      () => executeUpdateOwnPersonalProfile(null, { preferredName: 'X' }, deps),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'unauthenticated'
+    );
+
+    await assert.rejects(
+      () =>
+        executeUpdateOwnPersonalProfile(
+          { ...caller, emailVerified: false },
+          { preferredName: 'X' },
+          deps
+        ),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+
+    const inactiveDeps: EmployeeCoreDependencies = {
+      ...deps,
+      getUserProfile: async () => ({
+        uid: 'uid-emp-1',
+        email: 'kavya@meridiancloud.in',
+        displayName: 'Kavya Nair',
+        role: 'EMPLOYEE',
+        tenantId: 'meridian-cloud',
+        employeeId: 'MC-1042',
+        status: 'INACTIVE',
+      }),
+    };
+    await assert.rejects(
+      () => executeUpdateOwnPersonalProfile(caller, { preferredName: 'X' }, inactiveDeps),
+      (err: unknown) => err instanceof ProvisioningError && err.code === 'permission-denied'
+    );
+
+    const suspendedTenantDeps: EmployeeCoreDependencies = {
+      ...deps,
+      getTenantById: async () => ({
+        tenantId: 'meridian-cloud',
+        name: 'Meridian Cloud',
+        status: 'SUSPENDED',
+        planCode: 'STANDARD',
+        primaryDomain: 'meridiancloud.in',
+        ownerUid: 'uid-hr',
+        statusReason: 'Billing hold',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        createdByUid: 'plat-1',
+        updatedByUid: 'plat-1',
+      }),
+    };
+    await assert.rejects(
+      () => executeUpdateOwnPersonalProfile(caller, { preferredName: 'X' }, suspendedTenantDeps),
+      (err: unknown) => err instanceof ProvisioningError
+    );
+  });
+
+  it('enforces Demo/Live isolation and canonical Storage paths in profilePhotoService', async () => {
+    const p = buildEmployeeProfilePhotoPath('meridian-cloud', 'MC-1042', 'image/webp', 12345);
+    assert.equal(p, 'tenants/meridian-cloud/employees/MC-1042/profile/avatar-12345.webp');
+    assert.equal(isAuthorizedEmployeePhotoPath(p, 'meridian-cloud', 'MC-1042'), true);
+    assert.equal(isAuthorizedEmployeePhotoPath(p, 'meridian-cloud', 'MC-9999'), false);
+    assert.equal(isAuthorizedEmployeePhotoPath(p, 'apex-fintech', 'MC-1042'), false);
+
+    assert.throws(() => buildEmployeeProfilePhotoPath('meridian-cloud', 'MC-1042', 'image/svg+xml'));
+
+    await assert.rejects(
+      () =>
+        uploadEmployeeProfilePhoto({
+          sessionMode: 'demo_preview',
+          tenantId: 'meridian-cloud',
+          employeeId: 'MC-1042',
+          file: { type: 'image/png', size: 1024 } as File,
+        }),
+      /Demo Preview mode cannot upload files to Live Firebase Storage/
+    );
+
+    await assert.rejects(
+      () =>
+        deleteEmployeeProfilePhoto({
+          sessionMode: 'demo_preview',
+          storagePath: p,
+          tenantId: 'meridian-cloud',
+          employeeId: 'MC-1042',
+        }),
+      /Demo Preview mode cannot delete files from Live Firebase Storage/
+    );
+  });
+
+  it('enforces strict owner/HR read scoping and 2MB JPEG/PNG/WebP write rules in storage.rules', () => {
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf8');
+    assert.match(rules, /match \/tenants\/\{tenantId\}\/employees\/\{employeeId\}\/profile\/\{fileName\}/);
+    assert.match(rules, /allow read:\s*if isSignedInVerified\(\)\s*&&\s*\(isOwnerEmployee\(tenantId, employeeId\)\s*\|\|\s*isTenantHrAdmin\(tenantId\)\)/);
+    assert.match(rules, /allow create, update:\s*if isSignedInVerified\(\)\s*&&\s*isOwnerEmployee\(tenantId, employeeId\)/);
+    assert.match(rules, /request\.resource\.size <= 2 \* 1024 \* 1024/);
+    assert.match(rules, /request\.resource\.contentType\.matches\('image\/\(jpeg\|png\|webp\)'\)/);
+    assert.match(rules, /allow delete:\s*if isSignedInVerified\(\)\s*&&\s*isOwnerEmployee\(tenantId, employeeId\)/);
+    assert.match(rules, /match \/\{allPaths=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
   });
 });

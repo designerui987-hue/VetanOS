@@ -28,6 +28,7 @@ import type { UserProfile } from '../../services/userProfileService';
 import {
   ConfirmDialog,
   DataTable,
+  EmployeeIdentity,
   ModalDialog,
   SkeletonKpiStrip,
   SlideOverDrawer,
@@ -278,10 +279,12 @@ export function LiveEmployeeDirectoryPanel({
       key: 'emp',
       header: 'Employee',
       render: (e) => (
-        <div>
-          <div className="font-medium text-[#14161c]">{e.displayName}</div>
-          <div className="text-[12px] text-[#7b7f8a]">{e.workEmail}</div>
-        </div>
+        <EmployeeIdentity
+          name={e.displayName}
+          code={e.employeeId}
+          subtitle={e.workEmail}
+          size="sm"
+        />
       ),
     },
     {

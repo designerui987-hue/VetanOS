@@ -1,17 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Check, Plus, X } from 'lucide-react';
-import { ApprovalStatus, LeaveTypeCode, PUBLIC_HOLIDAYS } from '../../data/vetanosSeed';
-import { DEMO_HOLIDAYS, type DemoHoliday } from '../../demo/demoSeedExpanded';
+import { ApprovalStatus, LeaveTypeCode } from '../../data/vetanosSeed';
+import { DEMO_HOLIDAYS } from '../../demo/demoSeedExpanded';
 import { HrmsStore, addDaysIsoIst } from '../../state/useHrmsStore';
 import {
-  DataTable,
+  Button,
+  Card,
+  EmployeeIdentity,
   EmptyState,
-  KpiStrip,
   ModalDialog,
   PageHeader,
+  SectionHeader,
   SegmentedControl,
   StatusLabel,
-  type DataTableColumn,
 } from '../ui';
 
 interface LeaveModuleProps {
@@ -33,6 +34,7 @@ function leaveStatusMeta(status: ApprovalStatus) {
 
 export function LeaveModule({ store }: LeaveModuleProps) {
   const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  const [holidayTypeFilter, setHolidayTypeFilter] = useState<'ALL' | 'NATIONAL' | 'RESTRICTED'>('ALL');
   const [applyOpen, setApplyOpen] = useState(false);
 
   const activeEmp =
@@ -57,14 +59,12 @@ export function LeaveModule({ store }: LeaveModuleProps) {
     [store.visibleLeaveRequests, filter]
   );
 
-  const tenantStates = useMemo(
-    () => new Set(['National', ...store.tenantEntities.map((e) => e.ptState)]),
-    [store.tenantEntities]
-  );
-
-  const relevantHolidays = useMemo(
-    () => PUBLIC_HOLIDAYS.filter((h) => tenantStates.has(h.state)),
-    [tenantStates]
+  const filteredHolidays = useMemo(
+    () =>
+      DEMO_HOLIDAYS.filter((h) =>
+        holidayTypeFilter === 'ALL' ? true : h.type === holidayTypeFilter
+      ),
+    [holidayTypeFilter]
   );
 
   const calcDays = (start: string, end: string) => {
@@ -141,64 +141,52 @@ export function LeaveModule({ store }: LeaveModuleProps) {
 
       {/* Active Employee Leave Balances */}
       {activeEmp && (
-        <div>
-          <div className="text-[12.5px] text-[#7b7f8a] mb-2">
-            Available Balances —{' '}
-            <strong className="text-[#14161c] font-medium">{activeEmp.name}</strong> ({activeEmp.code})
-          </div>
-          <KpiStrip
-            compact
-            items={[
-              {
-                id: 'pl',
-                label: 'Privilege Leave',
-                labelRight: <span className="font-medium text-[#2b8bf2]">PL</span>,
-                value: (
-                  <>
-                    {activeEmp.leaveBalance.PL}{' '}
-                    <span className="font-sans text-[14px] text-[#7b7f8a]">days</span>
-                  </>
-                ),
-                sub: 'Carry-forward up to 30d',
-              },
-              {
-                id: 'cl',
-                label: 'Casual Leave',
-                labelRight: <span className="font-medium text-[#2b8bf2]">CL</span>,
-                value: (
-                  <>
-                    {activeEmp.leaveBalance.CL}{' '}
-                    <span className="font-sans text-[14px] text-[#7b7f8a]">days</span>
-                  </>
-                ),
-                sub: 'Resets Jan 1 annually',
-              },
-              {
-                id: 'sl',
-                label: 'Sick Leave',
-                labelRight: <span className="font-medium text-[#2b8bf2]">SL</span>,
-                value: (
-                  <>
-                    {activeEmp.leaveBalance.SL}{' '}
-                    <span className="font-sans text-[14px] text-[#7b7f8a]">days</span>
-                  </>
-                ),
-                sub: 'Medical cert > 2 days',
-              },
-              {
-                id: 'co',
-                label: 'Compensatory Off',
-                labelRight: <span className="font-medium text-[#2b8bf2]">CO</span>,
-                value: (
-                  <>
-                    {activeEmp.leaveBalance.CO}{' '}
-                    <span className="font-sans text-[14px] text-[#7b7f8a]">days</span>
-                  </>
-                ),
-                sub: 'Valid 60 days',
-              },
-            ]}
+        <div className="space-y-3">
+          <SectionHeader
+            title={`Available Leave Balances — ${activeEmp.name}`}
+            badge={activeEmp.code}
+            subtitle="Demo Preview balances · Click Apply Leave to submit a simulated request"
           />
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {(
+              [
+                { code: 'PL', cap: 30, note: 'Carry-forward up to 30d' },
+                { code: 'CL', cap: 12, note: 'Resets Jan 1 annually' },
+                { code: 'SL', cap: 12, note: 'Medical cert > 2 days' },
+                { code: 'CO', cap: 10, note: 'Valid 60 days from credit' },
+              ] as const
+            ).map(({ code, cap, note }) => {
+              const avail = activeEmp.leaveBalance[code];
+              const pct = Math.min(100, Math.round((avail / cap) * 100));
+              return (
+                <Card key={code} padding="md" className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium text-[#14161c]">
+                      {LEAVE_LABELS[code]}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#2b8bf2] bg-[#eef5fd] border border-[#cce2fc] px-2 py-0.5">
+                      {code}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-[28px] leading-none font-semibold text-[#14161c] tabular-nums tracking-tight">
+                      {avail}
+                    </span>
+                    <span className="text-[13px] text-[#7b7f8a]">days available</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="h-1.5 w-full bg-[#f1f3f5] overflow-hidden">
+                      <div
+                        className="h-full bg-[#2b8bf2] transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="text-[11.5px] text-[#7b7f8a]">{note}</div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -301,12 +289,14 @@ export function LeaveModule({ store }: LeaveModuleProps) {
                       const st = leaveStatusMeta(lv.status);
                       const canDecide = store.canApproveForEmployee(lv.employeeId);
                       return (
-                        <tr key={lv.id} className="hover:bg-[#fafbfc]">
+                        <tr key={lv.id} className="hover:bg-[#fafbfc] transition-colors">
                           <td className="py-3 px-4">
-                            <div className="font-medium text-[#14161c]">{emp?.name ?? 'Employee'}</div>
-                            <div className="text-[12px] text-[#7b7f8a] truncate max-w-[200px]">
-                              {lv.reason}
-                            </div>
+                            <EmployeeIdentity
+                              name={emp?.name ?? 'Employee'}
+                              code={emp?.code}
+                              subtitle={lv.reason}
+                              size="sm"
+                            />
                           </td>
                           <td className="py-3 px-4">
                             <div className="text-[#14161c] font-medium">{LEAVE_LABELS[lv.type]}</div>
@@ -359,62 +349,44 @@ export function LeaveModule({ store }: LeaveModuleProps) {
           )}
         </div>
 
-        {/* Indian Public Holiday Calendar */}
-        <div className="xl:col-span-4 border border-[#e6e7ea] h-fit">
-          <div className="px-4 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
-            <h2 className="text-[15px] font-medium text-[#14161c] m-0 inline-flex items-center gap-2">
-              <CalendarDays className="w-4 h-4 text-[#2b8bf2]" />
-              <span>2026 Indian Holidays</span>
-            </h2>
-            <span className="text-[12px] text-[#7b7f8a] tabular-nums">
-              {relevantHolidays.length} dates
-            </span>
+        {/* Unified 2026 Holiday Calendar (no duplicate lists) */}
+        <Card padding="none" className="xl:col-span-4 h-fit">
+          <div className="px-4 py-3.5 border-b border-[#e6e7ea] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[15px] font-medium text-[#14161c] m-0 inline-flex items-center gap-2">
+                <CalendarDays className="w-4 h-4 text-[#2b8bf2]" />
+                <span>2026 Holiday Calendar</span>
+              </h2>
+              <span className="text-[12px] text-[#7b7f8a] tabular-nums">
+                {filteredHolidays.length} holidays
+              </span>
+            </div>
+            <SegmentedControl
+              ariaLabel="Filter holidays by type"
+              value={holidayTypeFilter}
+              onChange={setHolidayTypeFilter}
+              options={[
+                { value: 'ALL', label: 'All' },
+                { value: 'NATIONAL', label: 'National' },
+                { value: 'RESTRICTED', label: 'Restricted' },
+              ]}
+            />
           </div>
-          <div className="divide-y divide-[#e6e7ea] max-h-[420px] overflow-y-auto">
-            {relevantHolidays.map((h) => (
-              <div key={h.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-[13.5px] font-medium text-[#14161c]">{h.name}</div>
-                  <div className="text-[12px] text-[#7b7f8a]">{h.state}</div>
+          <div className="divide-y divide-[#e6e7ea] max-h-[460px] overflow-y-auto">
+            {filteredHolidays.map((h) => (
+              <div key={h.id} className="px-4 py-3 flex items-start justify-between gap-3 hover:bg-[#fafbfc] transition-colors">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-[13.5px] font-medium text-[#14161c] truncate">{h.name}</div>
+                  <div className="text-[11.5px] text-[#7b7f8a] truncate">{h.locations}</div>
                 </div>
-                <div className="text-right tabular-nums">
-                  <div className="text-[13px] font-medium text-[#14161c]">{h.date}</div>
-                  <div className="text-[11.5px] text-[#7b7f8a]">{h.day}</div>
+                <div className="text-right shrink-0 space-y-1">
+                  <div className="text-[12.5px] font-medium text-[#14161c] tabular-nums">{h.date}</div>
+                  <StatusLabel tone={h.type === 'NATIONAL' ? 'ok' : 'muted'}>{h.type}</StatusLabel>
                 </div>
               </div>
             ))}
           </div>
-        </div>
-      </div>
-
-      {/* Holiday Calendar (Demo Preview) */}
-      <div className="space-y-3 pt-2">
-        <div className="flex items-center gap-2">
-          <CalendarDays className="w-4 h-4 text-[#2b8bf2]" />
-          <h3 className="text-[15px] font-medium text-[#14161c] m-0">
-            2026 Holiday Calendar ({DEMO_HOLIDAYS.length} holidays)
-          </h3>
-        </div>
-        <DataTable<DemoHoliday>
-          rows={DEMO_HOLIDAYS}
-          getRowKey={(h) => h.id}
-          columns={[
-            {
-              key: 'date',
-              header: 'Date',
-              render: (h) => <span className="tabular-nums font-medium text-[#14161c]">{h.date}</span>,
-            },
-            { key: 'name', header: 'Holiday', render: (h) => h.name },
-            {
-              key: 'type',
-              header: 'Type',
-              render: (h) => (
-                <StatusLabel tone={h.type === 'NATIONAL' ? 'ok' : 'muted'}>{h.type}</StatusLabel>
-              ),
-            },
-            { key: 'loc', header: 'Applicable Locations', render: (h) => h.locations },
-          ]}
-        />
+        </Card>
       </div>
 
       {/* Apply Leave Modal */}

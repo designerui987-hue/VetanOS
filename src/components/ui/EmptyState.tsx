@@ -2,6 +2,8 @@ import React from 'react';
 
 interface EmptyStateProps {
   message: string;
+  description?: string;
+  icon?: React.ReactNode;
   actionLabel?: string;
   onAction?: () => void;
   actionVariant?: 'primary' | 'secondary';
@@ -10,14 +12,27 @@ interface EmptyStateProps {
 
 export function EmptyState({
   message,
+  description,
+  icon,
   actionLabel,
   onAction,
   actionVariant = 'secondary',
   bordered = true,
 }: EmptyStateProps) {
   return (
-    <div className={`${bordered ? 'border border-[#e6e7ea]' : ''} p-10 text-center`}>
-      <p className="text-[14.5px] text-[#7b7f8a] mb-4 m-0">{message}</p>
+    <div className={`${bordered ? 'border border-[#e6e7ea] bg-[#fafbfc]/50' : ''} p-8 md:p-10 text-center`}>
+      {icon && (
+        <div className="w-10 h-10 mx-auto mb-3 border border-[#e6e7ea] bg-white flex items-center justify-center text-[#7b7f8a]">
+          {icon}
+        </div>
+      )}
+      <p className="text-[14.5px] font-medium text-[#14161c] mb-1 m-0">{message}</p>
+      {description && (
+        <p className="text-[13px] text-[#7b7f8a] max-w-[420px] mx-auto mb-4 m-0 leading-relaxed">
+          {description}
+        </p>
+      )}
+      {!description && actionLabel && <div className="mt-3" />}
       {actionLabel && onAction && (
         <button
           type="button"

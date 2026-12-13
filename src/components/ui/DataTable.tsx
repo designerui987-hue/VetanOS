@@ -31,7 +31,8 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="border border-[#e6e7ea] bg-white overflow-x-auto">
+    <div className="rounded-xl border border-[#e6e7ea] bg-white shadow-[var(--shadow-card)] overflow-hidden">
+      <div className="overflow-x-auto">
       <table className={`w-full border-collapse text-left ${minWidthClassName}`}>
         <thead>
           <tr className="border-b border-[#e6e7ea] bg-[#fafbfc] text-[12px] font-medium text-[#7b7f8a]">
@@ -72,6 +73,7 @@ export function DataTable<T>({
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

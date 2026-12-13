@@ -138,7 +138,7 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
                 type="button"
                 disabled={loading}
                 onClick={() => void loadTenantSummary()}
-                className="h-[42px] px-4 border border-[#e6e7ea] hover:border-[#14161c] disabled:opacity-50 text-[13.5px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                className="h-[42px] px-4 rounded-lg border border-[#e6e7ea] bg-white hover:border-[#14161c] disabled:opacity-50 text-[13.5px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
                 <span>Refresh</span>
@@ -147,7 +147,7 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
             <button
               type="button"
               onClick={() => onNavigate('people')}
-              className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+              className="h-[42px] px-5 rounded-lg bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
             >
               <span>
                 {model.canViewTenantAccounts ? 'Open People Directory' : 'My Employee Profile'}
@@ -196,6 +196,8 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               {
                 id: 'provisioned-accounts',
                 label: 'Provisioned Accounts',
+                icon: <Users className="w-4 h-4" />,
+                iconTone: 'accent',
                 value: summary.totalAccounts,
                 sub: `Tenant: ${summary.tenantId} (/users)`,
                 onClick: () => onNavigate('people'),
@@ -203,6 +205,8 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               {
                 id: 'active-access',
                 label: 'Active Access Accounts',
+                icon: <ShieldCheck className="w-4 h-4" />,
+                iconTone: summary.activeAccounts > 0 ? 'ok' : 'neutral',
                 value: summary.activeAccounts,
                 sub:
                   summary.totalAccounts > 0
@@ -214,6 +218,9 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               {
                 id: 'restricted-access',
                 label: 'Inactive / Suspended',
+                icon: <Lock className="w-4 h-4" />,
+                iconTone:
+                  summary.inactiveAccounts + summary.suspendedAccounts > 0 ? 'warn' : 'neutral',
                 value: summary.inactiveAccounts + summary.suspendedAccounts,
                 sub: `${summary.inactiveAccounts} inactive · ${summary.suspendedAccounts} suspended`,
                 subTone:
@@ -223,6 +230,8 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               {
                 id: 'hr-collections',
                 label: 'Live HR Modules',
+                icon: <Database className="w-4 h-4" />,
+                iconTone: 'accent',
                 value: 'Active',
                 sub: '/employees, /attendance, /leaves, /payroll live',
                 subTone: 'accent',

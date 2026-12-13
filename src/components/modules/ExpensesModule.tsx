@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
+import { Clock, IndianRupee, Receipt } from 'lucide-react';
 import { DEMO_EXPENSES, type DemoExpenseClaim } from '../../demo/demoSeedExpanded';
 import type { HrmsStore } from '../../state/useHrmsStore';
-import { DataTable, KpiStrip, PageHeader, StatusLabel, type DataTableColumn } from '../ui';
+import {
+  BarChartCard,
+  DataTable,
+  KpiStrip,
+  PageHeader,
+  StatusLabel,
+  type DataTableColumn,
+} from '../ui';
 
 export function ExpensesModule({ store }: { store: HrmsStore }) {
   const [claims, setClaims] = useState<DemoExpenseClaim[]>([...DEMO_EXPENSES]);
@@ -44,14 +52,14 @@ export function ExpensesModule({ store }: { store: HrmsStore }) {
             <button
               type="button"
               onClick={() => decideClaim(c.id, 'APPROVED')}
-              className="h-[28px] px-2.5 border border-[#e6e7ea] hover:border-[#15803d] text-[12px] font-medium text-[#15803d] cursor-pointer"
+              className="h-[28px] px-2.5 rounded-lg border border-[#e6e7ea] hover:border-[#15803d] text-[12px] font-medium text-[#15803d] cursor-pointer"
             >
               Approve
             </button>
             <button
               type="button"
               onClick={() => decideClaim(c.id, 'REJECTED')}
-              className="h-[28px] px-2.5 border border-[#e6e7ea] hover:border-[#dc2626] text-[12px] font-medium text-[#dc2626] cursor-pointer"
+              className="h-[28px] px-2.5 rounded-lg border border-[#e6e7ea] hover:border-[#dc2626] text-[12px] font-medium text-[#dc2626] cursor-pointer"
             >
               Reject
             </button>
@@ -71,10 +79,39 @@ export function ExpensesModule({ store }: { store: HrmsStore }) {
 
       <KpiStrip
         items={[
-          { id: 'total-claims', label: 'Total Claims', value: String(claims.length) },
-          { id: 'pending-claims', label: 'Pending Approval', value: `₹${pendingTotal.toLocaleString('en-IN')}` },
-          { id: 'approved-claims', label: 'Approved Claims', value: String(claims.filter((c) => c.status === 'APPROVED').length) },
+          {
+            id: 'total-claims',
+            label: 'Total Claims',
+            icon: <Receipt className="w-4 h-4" />,
+            iconTone: 'accent',
+            value: String(claims.length),
+          },
+          {
+            id: 'pending-claims',
+            label: 'Pending Approval',
+            icon: <Clock className="w-4 h-4" />,
+            iconTone: 'warn',
+            value: `₹${pendingTotal.toLocaleString('en-IN')}`,
+          },
+          {
+            id: 'approved-claims',
+            label: 'Approved Claims',
+            icon: <IndianRupee className="w-4 h-4" />,
+            iconTone: 'ok',
+            value: String(claims.filter((c) => c.status === 'APPROVED').length),
+          },
         ]}
+      />
+
+      <BarChartCard
+        title="Expense Claims by Category (INR)"
+        subtitle="Demo Preview · Submitted reimbursement breakdown"
+        data={Array.from(new Set(claims.map((c) => c.category))).map((cat) => ({
+          label: cat,
+          value: claims
+            .filter((c) => c.category === cat)
+            .reduce((s, c) => s + c.amountInr, 0),
+        }))}
       />
 
       <DataTable rows={claims} columns={columns} getRowKey={(c) => c.id} />

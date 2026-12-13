@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CheckCircle2, Clock, FileText } from 'lucide-react';
 import { DEMO_DOCUMENTS, type DemoEmployeeDoc } from '../../demo/demoSeedExpanded';
 import type { HrmsStore } from '../../state/useHrmsStore';
 import { DataTable, KpiStrip, PageHeader, StatusLabel, type DataTableColumn } from '../ui';
@@ -46,9 +47,27 @@ export function DocumentsModule({ store }: { store: HrmsStore }) {
 
       <KpiStrip
         items={[
-          { id: 'total-docs', label: 'Total Documents', value: String(scopedDocuments.length) },
-          { id: 'verified-docs', label: 'Verified', value: String(scopedDocuments.filter((d) => d.verified).length) },
-          { id: 'pending-docs', label: 'Pending Review', value: String(scopedDocuments.filter((d) => !d.verified).length) },
+          {
+            id: 'total-docs',
+            label: 'Total Documents',
+            icon: <FileText className="w-4 h-4" />,
+            iconTone: 'accent',
+            value: String(scopedDocuments.length),
+          },
+          {
+            id: 'verified-docs',
+            label: 'Verified',
+            icon: <CheckCircle2 className="w-4 h-4" />,
+            iconTone: 'ok',
+            value: String(scopedDocuments.filter((d) => d.verified).length),
+          },
+          {
+            id: 'pending-docs',
+            label: 'Pending Review',
+            icon: <Clock className="w-4 h-4" />,
+            iconTone: 'warn',
+            value: String(scopedDocuments.filter((d) => !d.verified).length),
+          },
         ]}
       />
 

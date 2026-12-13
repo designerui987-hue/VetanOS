@@ -58,6 +58,35 @@ import {
   createEmptyEntitlementMap,
 } from './leave/types';
 import {
+  PayrollCoreDependencies,
+  PayrollCoreError,
+  executeCalculatePayrollRun,
+  executeExportPayrollRun,
+  executeListPayrollRuns,
+  executeListPayslips,
+  executeListSalaryStructures,
+  executeLockPayrollRun,
+  executePreparePayrollRun,
+  executeReviewPayrollRun,
+  executeSubmitPayrollForReview,
+  executeUpsertSalaryStructure,
+} from './payroll/payrollCore';
+import type {
+  CalculatePayrollRunInput,
+  ExportPayrollRunInput,
+  ListPayrollRunsInput,
+  ListPayslipsInput,
+  ListSalaryStructuresInput,
+  LockPayrollRunInput,
+  PayrollRunDoc,
+  PayslipDoc,
+  PreparePayrollRunInput,
+  ReviewPayrollRunInput,
+  SalaryStructureDoc,
+  SubmitPayrollForReviewInput,
+  UpsertSalaryStructureInput,
+} from './payroll/types';
+import {
   CallerAuthContext,
   ProvisionEmployeeInput,
   ProvisioningError,
@@ -1945,6 +1974,391 @@ export const deleteTenantHoliday = onCall<Partial<DeleteTenantHolidayInput>>(
       );
     } catch (err: unknown) {
       mapLeaveError(err, 'An unexpected error occurred while deleting the tenant holiday.');
+    }
+  }
+);
+
+function mapPayrollError(err: unknown, fallbackMessage: string): never {
+  if (err instanceof PayrollCoreError || err instanceof ProvisioningError) {
+    throw new HttpsError(err.code, err.message);
+  }
+  throw new HttpsError('internal', fallbackMessage);
+}
+
+function parseFirestoreSalaryStructureDoc(
+  id: string,
+  data: Record<string, unknown>
+): SalaryStructureDoc {
+  return {
+    structureId: typeof data.structureId === 'string' ? data.structureId : id,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    effectiveFrom: typeof data.effectiveFrom === 'string' ? data.effectiveFrom : '',
+    currency: 'INR',
+    basicMonthly: typeof data.basicMonthly === 'number' ? data.basicMonthly : 0,
+    allowancesMonthly: typeof data.allowancesMonthly === 'number' ? data.allowancesMonthly : 0,
+    otherEarningsMonthly:
+      typeof data.otherEarningsMonthly === 'number' ? data.otherEarningsMonthly : 0,
+    fixedDeductionsMonthly:
+      typeof data.fixedDeductionsMonthly === 'number' ? data.fixedDeductionsMonthly : 0,
+    grossMonthly: typeof data.grossMonthly === 'number' ? data.grossMonthly : 0,
+    netBaseMonthly: typeof data.netBaseMonthly === 'number' ? data.netBaseMonthly : 0,
+    notes: typeof data.notes === 'string' ? data.notes : null,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+  };
+}
+
+function parseFirestorePayrollRunDoc(id: string, data: Record<string, unknown>): PayrollRunDoc {
+  return {
+    runId: typeof data.runId === 'string' ? data.runId : id,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    periodCode: typeof data.periodCode === 'string' ? data.periodCode : '',
+    periodStart: typeof data.periodStart === 'string' ? data.periodStart : '',
+    periodEnd: typeof data.periodEnd === 'string' ? data.periodEnd : '',
+    stage: (data.stage as PayrollRunDoc['stage']) ?? 'DRAFT',
+    currency: 'INR',
+    employeeCount: typeof data.employeeCount === 'number' ? data.employeeCount : 0,
+    ineligibleCount: typeof data.ineligibleCount === 'number' ? data.ineligibleCount : 0,
+    totalGross: typeof data.totalGross === 'number' ? data.totalGross : 0,
+    totalDeductions: typeof data.totalDeductions === 'number' ? data.totalDeductions : 0,
+    totalNet: typeof data.totalNet === 'number' ? data.totalNet : 0,
+    preparedByUid: typeof data.preparedByUid === 'string' ? data.preparedByUid : '',
+    modifiedByUids: Array.isArray(data.modifiedByUids)
+      ? data.modifiedByUids.filter((u): u is string => typeof u === 'string')
+      : [],
+    submittedForReviewAt:
+      typeof data.submittedForReviewAt === 'string' ? data.submittedForReviewAt : null,
+    submittedForReviewByUid:
+      typeof data.submittedForReviewByUid === 'string' ? data.submittedForReviewByUid : null,
+    approvedByUid: typeof data.approvedByUid === 'string' ? data.approvedByUid : null,
+    approvedAt: typeof data.approvedAt === 'string' ? data.approvedAt : null,
+    rejectedByUid: typeof data.rejectedByUid === 'string' ? data.rejectedByUid : null,
+    rejectedAt: typeof data.rejectedAt === 'string' ? data.rejectedAt : null,
+    reviewComment: typeof data.reviewComment === 'string' ? data.reviewComment : null,
+    lockedByUid: typeof data.lockedByUid === 'string' ? data.lockedByUid : null,
+    lockedAt: typeof data.lockedAt === 'string' ? data.lockedAt : null,
+    exportedByUid: typeof data.exportedByUid === 'string' ? data.exportedByUid : null,
+    exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt : null,
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+  };
+}
+
+function parseFirestorePayslipDoc(id: string, data: Record<string, unknown>): PayslipDoc {
+  return {
+    payslipId: typeof data.payslipId === 'string' ? data.payslipId : id,
+    runId: typeof data.runId === 'string' ? data.runId : '',
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    periodCode: typeof data.periodCode === 'string' ? data.periodCode : '',
+    periodStart: typeof data.periodStart === 'string' ? data.periodStart : '',
+    periodEnd: typeof data.periodEnd === 'string' ? data.periodEnd : '',
+    stage: (data.stage as PayslipDoc['stage']) ?? 'DRAFT',
+    currency: 'INR',
+    basicMonthly: typeof data.basicMonthly === 'number' ? data.basicMonthly : 0,
+    allowancesMonthly: typeof data.allowancesMonthly === 'number' ? data.allowancesMonthly : 0,
+    otherEarningsMonthly:
+      typeof data.otherEarningsMonthly === 'number' ? data.otherEarningsMonthly : 0,
+    grossMonthly: typeof data.grossMonthly === 'number' ? data.grossMonthly : 0,
+    fixedDeductionsMonthly:
+      typeof data.fixedDeductionsMonthly === 'number' ? data.fixedDeductionsMonthly : 0,
+    netPay: typeof data.netPay === 'number' ? data.netPay : 0,
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+  };
+}
+
+function buildPayrollDeps(): PayrollCoreDependencies {
+  const db = getNamedFirestore();
+  return {
+    getUserProfile: fetchStoredUserProfile,
+    getTenantById: fetchStoredTenantRecord,
+    getDirectReportEmployeeIds: async (tenantId: string, managerEmployeeId: string) => {
+      const q: Query = db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .where('managerId', '==', managerEmployeeId);
+      const docs = await fetchAllMatchingDocs(q, 500);
+      const uniqueIds = new Set<string>();
+      for (const d of docs) {
+        const empId = d.get('employeeId');
+        const resolved = typeof empId === 'string' && empId.trim() ? empId.trim() : d.id;
+        if (resolved) uniqueIds.add(resolved);
+      }
+      return Array.from(uniqueIds).sort((a, b) => a.localeCompare(b));
+    },
+    employeeExistsInTenant: async (tenantId: string, employeeId: string) => {
+      const snap = await db
+        .collection('employees')
+        .where('tenantId', '==', tenantId)
+        .where('employeeId', '==', employeeId)
+        .limit(1)
+        .get();
+      return !snap.empty;
+    },
+    listEligibleTenantEmployees: async (tenantId: string) => {
+      const docs = await fetchAllMatchingDocs(
+        db.collection('employees').where('tenantId', '==', tenantId)
+      );
+      return docs.map((d) => ({
+        employeeId: String(d.get('employeeId') ?? d.id),
+        employmentStatus: String(d.get('employmentStatus') ?? 'ACTIVE'),
+      }));
+    },
+    runTransaction: async (fn) =>
+      db.runTransaction(async (tx) =>
+        fn({
+          getSalaryStructure: async (structureId: string) => {
+            const snap = await tx.get(db.collection('compensation').doc(structureId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestoreSalaryStructureDoc(snap.id, data) : null;
+          },
+          setSalaryStructure: async (doc: SalaryStructureDoc) => {
+            tx.set(db.collection('compensation').doc(doc.structureId), { ...doc });
+          },
+          listTenantSalaryStructures: async (tenantId: string) => {
+            const snap = await tx.get(
+              db.collection('compensation').where('tenantId', '==', tenantId)
+            );
+            return snap.docs.map((d) => parseFirestoreSalaryStructureDoc(d.id, d.data()));
+          },
+          getPayrollRun: async (runId: string) => {
+            const snap = await tx.get(db.collection('payroll').doc(runId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestorePayrollRunDoc(snap.id, data) : null;
+          },
+          setPayrollRun: async (run: PayrollRunDoc) => {
+            tx.set(db.collection('payroll').doc(run.runId), { ...run });
+          },
+          listTenantPayrollRuns: async (tenantId: string) => {
+            const snap = await tx.get(
+              db.collection('payroll').where('tenantId', '==', tenantId)
+            );
+            return snap.docs.map((d) => parseFirestorePayrollRunDoc(d.id, d.data()));
+          },
+          listRunPayslips: async (tenantId: string, runId: string) => {
+            const snap = await tx.get(
+              db
+                .collection('payslips')
+                .where('tenantId', '==', tenantId)
+                .where('runId', '==', runId)
+            );
+            return snap.docs.map((d) => parseFirestorePayslipDoc(d.id, d.data()));
+          },
+          setPayslip: async (payslip: PayslipDoc) => {
+            tx.set(db.collection('payslips').doc(payslip.payslipId), { ...payslip });
+          },
+          writeAuditEvent: async (event) => {
+            const auditRef = db.collection('auditLogs').doc();
+            tx.set(auditRef, {
+              ...event,
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+        })
+      ),
+    querySalaryStructures: async ({ tenantId, employeeIds, limit: maxLimit, cursor }) => {
+      let q: Query = db.collection('compensation').where('tenantId', '==', tenantId);
+      if (employeeIds && employeeIds.length === 1) {
+        q = q.where('employeeId', '==', employeeIds[0]);
+      }
+      const docs = await fetchAllMatchingDocs(q);
+      const allowedSet = employeeIds ? new Set(employeeIds) : null;
+      const filtered = docs
+        .map((d) => parseFirestoreSalaryStructureDoc(d.id, d.data()))
+        .filter((s) => s.tenantId === tenantId && (!allowedSet || allowedSet.has(s.employeeId)))
+        .sort((a, b) => a.employeeId.localeCompare(b.employeeId));
+      const page = paginateSortedByCursor(filtered, (s) => s.structureId, maxLimit, cursor);
+      return { structures: page.items, nextCursor: page.nextCursor };
+    },
+    queryPayrollRuns: async ({ tenantId, stage, limit: maxLimit, cursor }) => {
+      const q: Query = db.collection('payroll').where('tenantId', '==', tenantId);
+      const docs = await fetchAllMatchingDocs(q);
+      const filtered = docs
+        .map((d) => parseFirestorePayrollRunDoc(d.id, d.data()))
+        .filter((r) => r.tenantId === tenantId && (!stage || r.stage === stage))
+        .sort((a, b) => b.periodCode.localeCompare(a.periodCode));
+      const page = paginateSortedByCursor(filtered, (r) => r.runId, maxLimit, cursor);
+      return { runs: page.items, nextCursor: page.nextCursor };
+    },
+    queryPayslips: async ({
+      tenantId,
+      runId,
+      employeeId,
+      releasedOnly,
+      limit: maxLimit,
+      cursor,
+    }) => {
+      let q: Query = db.collection('payslips').where('tenantId', '==', tenantId);
+      if (runId) q = q.where('runId', '==', runId);
+      if (employeeId) q = q.where('employeeId', '==', employeeId);
+      const docs = await fetchAllMatchingDocs(q);
+      const filtered = docs
+        .map((d) => parseFirestorePayslipDoc(d.id, d.data()))
+        .filter((p) => {
+          if (p.tenantId !== tenantId) return false;
+          if (runId && p.runId !== runId) return false;
+          if (employeeId && p.employeeId !== employeeId) return false;
+          if (releasedOnly && p.stage !== 'LOCKED' && p.stage !== 'EXPORTED') return false;
+          return true;
+        })
+        .sort((a, b) => b.periodCode.localeCompare(a.periodCode));
+      const page = paginateSortedByCursor(filtered, (p) => p.payslipId, maxLimit, cursor);
+      return { payslips: page.items, nextCursor: page.nextCursor };
+    },
+    generateRunId: () => `pr_${randomUUID()}`,
+  };
+}
+
+export const upsertSalaryStructure = onCall<Partial<UpsertSalaryStructureInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeUpsertSalaryStructure(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while saving the salary structure.');
+    }
+  }
+);
+
+export const listSalaryStructures = onCall<Partial<ListSalaryStructuresInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListSalaryStructures(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while listing salary structures.');
+    }
+  }
+);
+
+export const preparePayrollRun = onCall<Partial<PreparePayrollRunInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executePreparePayrollRun(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while preparing the payroll run.');
+    }
+  }
+);
+
+export const calculatePayrollRun = onCall<Partial<CalculatePayrollRunInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeCalculatePayrollRun(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while calculating the payroll run.');
+    }
+  }
+);
+
+export const submitPayrollForReview = onCall<Partial<SubmitPayrollForReviewInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeSubmitPayrollForReview(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while submitting payroll for review.');
+    }
+  }
+);
+
+export const reviewPayrollRun = onCall<Partial<ReviewPayrollRunInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeReviewPayrollRun(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while reviewing the payroll run.');
+    }
+  }
+);
+
+export const lockPayrollRun = onCall<Partial<LockPayrollRunInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeLockPayrollRun(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while locking the payroll run.');
+    }
+  }
+);
+
+export const exportPayrollRun = onCall<Partial<ExportPayrollRunInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeExportPayrollRun(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while exporting the payroll run.');
+    }
+  }
+);
+
+export const listPayrollRuns = onCall<Partial<ListPayrollRunsInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListPayrollRuns(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while listing payroll runs.');
+    }
+  }
+);
+
+export const listPayslips = onCall<Partial<ListPayslipsInput>>(
+  { region: 'us-central1' },
+  async (request) => {
+    try {
+      return await executeListPayslips(
+        extractCallerAuth(request.auth),
+        request.data,
+        buildPayrollDeps()
+      );
+    } catch (err: unknown) {
+      mapPayrollError(err, 'An unexpected error occurred while listing payslips.');
     }
   }
 );

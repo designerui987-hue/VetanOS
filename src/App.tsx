@@ -33,6 +33,9 @@ const LivePeopleView = lazy(() =>
 const LiveLeaveView = lazy(() =>
   import('./components/live/LiveLeaveView').then((m) => ({ default: m.LiveLeaveView }))
 );
+const LivePayrollView = lazy(() =>
+  import('./components/live/LivePayrollView').then((m) => ({ default: m.LivePayrollView }))
+);
 const AttendanceModule = lazy(() =>
   import('./components/modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
 );
@@ -282,10 +285,14 @@ function VetanOSAppContent() {
               {store.activeModule === 'leave' && (
                 <LiveLeaveView userProfile={auth.userProfile} />
               )}
+              {store.activeModule === 'payroll' && (
+                <LivePayrollView userProfile={auth.userProfile} />
+              )}
               {store.activeModule !== 'dashboard' &&
                 store.activeModule !== 'people' &&
                 store.activeModule !== 'attendance' &&
-                store.activeModule !== 'leave' && (
+                store.activeModule !== 'leave' &&
+                store.activeModule !== 'payroll' && (
                   <LiveWorkspacePlaceholder
                     activeModule={store.activeModule}
                     userProfile={auth.userProfile}

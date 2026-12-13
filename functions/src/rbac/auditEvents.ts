@@ -35,10 +35,16 @@ export type AuditEventType =
   | 'leave.rejected'
   | 'leave.entitlement_updated'
   | 'leave.holiday_updated'
+  | 'compensation.updated'
+  | 'payroll.prepared'
+  | 'payroll.calculated'
+  | 'payroll.submitted'
   | 'payroll.reviewed'
   | 'payroll.approved'
+  | 'payroll.rejected'
   | 'payroll.locked'
-  | 'payroll.exported';
+  | 'payroll.exported'
+  | 'payslip.generated';
 
 export type AuditEventOutcome = 'SUCCESS' | 'DENIED' | 'FAILED';
 
@@ -57,6 +63,8 @@ export interface AuditEventTarget {
     | 'invitation'
     | 'user'
     | 'payroll_run'
+    | 'compensation_structure'
+    | 'payslip'
     | 'attendance_record'
     | 'attendance_correction'
     | 'leave_request'

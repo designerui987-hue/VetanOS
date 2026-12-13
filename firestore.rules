@@ -296,6 +296,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /payslips/{payslipId} {
+      allow read, write: if false;
+    }
+
     match /auditLogs/{eventId} {
       allow read, write: if false;
     }

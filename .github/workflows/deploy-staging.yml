@@ -14,19 +14,72 @@ on:
           - 'functions'
           - 'hosting'
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
+
+concurrency:
+  group: vetanos-staging-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy-staging:
     name: Validate and Deploy to Firebase Staging
     runs-on: ubuntu-latest
     environment: staging
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
+      - name: Fail closed on non-main ref or invalid target
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "ERROR: Staging deployments are restricted to refs/heads/main (got ${{ github.ref }})."
+            exit 1
+          fi
+          case "${{ inputs.deploy_targets }}" in
+            "firestore:indexes,firestore:rules,functions,hosting"|"firestore:indexes,firestore:rules"|"functions"|"hosting") ;;
+            *)
+              echo "ERROR: Disallowed deploy_targets value."
+              exit 1
+              ;;
+          esac
+
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify .firebaserc staging project identity
+        run: |
+          STAGING_PROJECT=$(node -e "const rc = require('./.firebaserc'); console.log(rc?.projects?.staging ?? '');")
+          if [ "$STAGING_PROJECT" != "vetanos-hrms-staging" ]; then
+            echo "ERROR: .firebaserc staging alias must resolve to vetanos-hrms-staging (got '$STAGING_PROJECT')."
+            exit 1
+          fi
+          echo "Verified staging Firebase project: vetanos-hrms-staging"
+
+      - name: Verify required staging environment variables exist
+        run: |
+          for var_name in GCP_WIF_PROVIDER GCP_DEPLOY_SERVICE_ACCOUNT VITE_FIREBASE_API_KEY VITE_FIREBASE_AUTH_DOMAIN VITE_FIREBASE_PROJECT_ID VITE_FIREBASE_STORAGE_BUCKET VITE_FIREBASE_MESSAGING_SENDER_ID VITE_FIREBASE_APP_ID VITE_FIREBASE_FIRESTORE_DATABASE_ID; do
+            val=""
+            case "$var_name" in
+              GCP_WIF_PROVIDER) val="${{ vars.GCP_WIF_PROVIDER }}" ;;
+              GCP_DEPLOY_SERVICE_ACCOUNT) val="${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}" ;;
+              VITE_FIREBASE_API_KEY) val="${{ vars.VITE_FIREBASE_API_KEY }}" ;;
+              VITE_FIREBASE_AUTH_DOMAIN) val="${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}" ;;
+              VITE_FIREBASE_PROJECT_ID) val="${{ vars.VITE_FIREBASE_PROJECT_ID }}" ;;
+              VITE_FIREBASE_STORAGE_BUCKET) val="${{ vars.VITE_FIREBASE_STORAGE_BUCKET }}" ;;
+              VITE_FIREBASE_MESSAGING_SENDER_ID) val="${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID }}" ;;
+              VITE_FIREBASE_APP_ID) val="${{ vars.VITE_FIREBASE_APP_ID }}" ;;
+              VITE_FIREBASE_FIRESTORE_DATABASE_ID) val="${{ vars.VITE_FIREBASE_FIRESTORE_DATABASE_ID }}" ;;
+            esac
+            if [ -z "$val" ]; then
+              echo "ERROR: Required staging variable $var_name is missing."
+              exit 1
+            fi
+          done
+          if [ "${{ vars.VITE_FIREBASE_PROJECT_ID }}" != "vetanos-hrms-staging" ]; then
+            echo "ERROR: VITE_FIREBASE_PROJECT_ID must equal vetanos-hrms-staging."
+            exit 1
+          fi
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
@@ -68,4 +121,4 @@ jobs:
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
       - name: Deploy selected targets to staging
-        run: npx --yes firebase-tools deploy --project staging --only "${{ inputs.deploy_targets }}" --non-interactive
+        run: npx --yes firebase-tools deploy --project vetanos-hrms-staging --only "${{ inputs.deploy_targets }}" --non-interactive

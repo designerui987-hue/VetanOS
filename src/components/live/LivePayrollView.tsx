@@ -668,7 +668,7 @@ export function LivePayrollView({ userProfile }: LivePayrollViewProps) {
                 <thead>
                   <tr className="border-b border-[#e6e7ea] bg-[#fafbfc] text-[12px] font-medium text-[#7b7f8a]">
                     <th className="py-3 px-4">Employee</th>
-                    <th className="py-3 px-4">Effective From</th>
+                    <th className="py-3 px-4">Version &amp; Effective Window</th>
                     <th className="py-3 px-4 text-right">Basic</th>
                     <th className="py-3 px-4 text-right">Allowances</th>
                     <th className="py-3 px-4 text-right">Gross</th>
@@ -686,7 +686,10 @@ export function LivePayrollView({ userProfile }: LivePayrollViewProps) {
                           size="sm"
                         />
                       </td>
-                      <td className="py-3 px-4 tabular-nums text-[#7b7f8a]">{s.effectiveFrom}</td>
+                      <td className="py-3 px-4 tabular-nums text-[#7b7f8a]">
+                        <span className="font-medium text-[#14161c]">v{s.version ?? 1}</span> ·{' '}
+                        {s.effectiveFrom} → {s.effectiveTo ?? 'Active'}
+                      </td>
                       <td className="py-3 px-4 text-right tabular-nums">
                         {formatPayrollInr(s.basicMonthly)}
                       </td>

@@ -27,7 +27,9 @@ export interface SalaryStructureDoc {
   structureId: string;
   tenantId: string;
   employeeId: string;
+  version: number;
   effectiveFrom: string; // YYYY-MM-DD
+  effectiveTo: string | null; // YYYY-MM-DD inclusive end date when superseded, null if active
   currency: typeof PAYROLL_CURRENCY;
   basicMonthly: number;
   allowancesMonthly: number;
@@ -38,6 +40,16 @@ export interface SalaryStructureDoc {
   notes: string | null;
   updatedAt: string;
   updatedByUid: string;
+}
+
+export interface PayrollPeriodLockDoc {
+  lockId: string;
+  tenantId: string;
+  runId: string;
+  periodCode: string;
+  periodStart: string;
+  periodEnd: string;
+  createdAt: string;
 }
 
 export interface PayrollRunDoc {
@@ -55,6 +67,9 @@ export interface PayrollRunDoc {
   totalNet: number;
   preparedByUid: string;
   modifiedByUids: string[];
+  calculationCount: number;
+  lastCalculatedAt: string | null;
+  lastCalculatedByUid: string | null;
   submittedForReviewAt: string | null;
   submittedForReviewByUid: string | null;
   approvedByUid: string | null;
@@ -80,6 +95,8 @@ export interface PayslipDoc {
   periodEnd: string;
   stage: PayrollRunStage;
   currency: typeof PAYROLL_CURRENCY;
+  salaryStructureId: string;
+  salaryStructureVersion: number;
   basicMonthly: number;
   allowancesMonthly: number;
   otherEarningsMonthly: number;
@@ -195,6 +212,75 @@ export function isValidPayrollDate(value: unknown): value is string {
 
 export function buildSalaryStructureId(tenantId: string, employeeId: string): string {
   return `${tenantId}__${employeeId}`;
+}
+
+export function buildVersionedSalaryStructureId(
+  tenantId: string,
+  employeeId: string,
+  effectiveFrom: string
+): string {
+  return `${tenantId}__${employeeId}__${effectiveFrom}`;
+}
+
+export function buildPeriodLockId(tenantId: string, key: string): string {
+  return `${tenantId}__${key}`;
+}
+
+export function subtractOneDay(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  const yyyy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function enumerateYearMonths(periodStart: string, periodEnd: string): string[] {
+  if (!isValidPayrollDate(periodStart) || !isValidPayrollDate(periodEnd) || periodEnd < periodStart) {
+    return [];
+  }
+  const [y1, m1] = periodStart.split('-').map(Number);
+  const [y2, m2] = periodEnd.split('-').map(Number);
+  const months: string[] = [];
+  let y = y1;
+  let m = m1;
+  while (y < y2 || (y === y2 && m <= m2)) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    if (months.length > 12) break;
+  }
+  return months;
+}
+
+/**
+ * Selects the authoritative effective-dated salary version for an employee
+ * covering [periodStart, periodEnd]. Chooses the latest `effectiveFrom <= periodEnd`
+ * whose `effectiveTo` is either null or >= periodStart.
+ */
+export function selectEffectiveSalaryStructure(
+  structures: readonly SalaryStructureDoc[],
+  employeeId: string,
+  periodStart: string,
+  periodEnd: string
+): SalaryStructureDoc | null {
+  const candidates = structures
+    .filter(
+      (s) =>
+        s.employeeId === employeeId &&
+        s.effectiveFrom <= periodEnd &&
+        (s.effectiveTo === null || s.effectiveTo === undefined || s.effectiveTo >= periodStart)
+    )
+    .sort((a, b) => {
+      const byDate = b.effectiveFrom.localeCompare(a.effectiveFrom);
+      if (byDate !== 0) return byDate;
+      return (b.version ?? 1) - (a.version ?? 1);
+    });
+  return candidates[0] ?? null;
 }
 
 export function buildPayslipId(runId: string, employeeId: string): string {

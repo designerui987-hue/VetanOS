@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Calendar,
@@ -699,8 +700,9 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
+            <motion.button
               type="button"
+              whileTap={canSubmitCheckInNow ? { scale: 0.985 } : undefined}
               disabled={!canSubmitCheckInNow}
               onClick={() => void handleCheckIn()}
               className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
@@ -711,10 +713,11 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
                 <LogIn className="w-4 h-4" />
               )}
               <span>Check In</span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={canSubmitCheckOutNow ? { scale: 0.985 } : undefined}
               disabled={!canSubmitCheckOutNow}
               onClick={() => void handleCheckOut()}
               className="h-[42px] px-5 border border-[#14161c] bg-[#14161c] hover:bg-[#272b35] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
@@ -725,7 +728,7 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
                 <LogOut className="w-4 h-4" />
               )}
               <span>Check Out</span>
-            </button>
+            </motion.button>
           </div>
         </div>
       </div>
@@ -797,7 +800,13 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
 
       {/* TAB 1: SCOPED ATTENDANCE REGISTER */}
       {activeTab === 'register' && (
-        <div className="space-y-4">
+        <motion.div
+          key="register-tab"
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
+          className="space-y-4"
+        >
           {/* Server-Side Filter Bar */}
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="inline-flex items-center border border-[#e6e7ea] h-[38px] px-2.5 bg-white gap-2 text-[13px]">
@@ -1028,7 +1037,7 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
               )}
             </>
           )}
-        </div>
+        </motion.div>
       )}
 
       {/* TAB 2: CORRECTION REVIEW QUEUE & AUDIT HISTORY */}

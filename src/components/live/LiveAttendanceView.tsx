@@ -24,6 +24,7 @@ import {
   AttendanceStatus,
   CORRECTABLE_TARGET_STATUSES,
   CorrectableAttendanceStatus,
+  EmployeeMetaSummary,
   LiveAttendanceBackendError,
   VALID_ATTENDANCE_STATUSES,
   callAttendanceCheckIn,
@@ -33,11 +34,13 @@ import {
   callRequestAttendanceCorrection,
   callReviewAttendanceCorrection,
   classifyAttendanceCallableError,
+  filterAndSortLiveAttendance,
   formatMinutesAsHours,
   formatUtcIsoToIstTime,
   generateClientIdempotencyKey,
   resolveLiveAttendanceScope,
 } from '../../services/attendanceService';
+import { callListEmployees } from '../../services/employeeMasterService';
 import { ROLE_LABELS, UserProfile } from '../../services/userProfileService';
 import { formatIsoDateDisplay, todayDisplayIst, todayIsoIst } from '../../utils/istDate';
 import {
@@ -46,6 +49,7 @@ import {
   ModalDialog,
   PageHeader,
   SegmentedControl,
+  SkeletonKpiStrip,
   SlideOverDrawer,
   StatusLabel,
 } from '../ui';
@@ -142,6 +146,10 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
   const [toDate, setToDate] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<AttendanceStatus | 'ALL'>('ALL');
   const [employeeFilter, setEmployeeFilter] = useState<string>('');
+  const [departmentFilter, setDepartmentFilter] = useState<string>('ALL');
+  const [employeeMetaMap, setEmployeeMetaMap] = useState<ReadonlyMap<string, EmployeeMetaSummary>>(
+    () => new Map()
+  );
   const [correctionFilter, setCorrectionFilter] = useState<AttendanceCorrectionStatus | 'ALL'>(
     'ALL'
   );
@@ -220,6 +228,48 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (scope === 'self' || scope === 'none') {
+      setEmployeeMetaMap(new Map());
+      return;
+    }
+    let cancelled = false;
+    void callListEmployees({ pageSize: 100 })
+      .then((res) => {
+        if (cancelled) return;
+        const nextMap = new Map<string, EmployeeMetaSummary>();
+        for (const emp of res.employees) {
+          nextMap.set(emp.employeeId, {
+            displayName: emp.displayName,
+            department: emp.department,
+          });
+        }
+        setEmployeeMetaMap(nextMap);
+      })
+      .catch(() => {
+        // Best-effort enrichment only; attendance register remains authoritative by employeeId
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope]);
+
+  const availableDepartments = useMemo(
+    () =>
+      Array.from(
+        new Set(Array.from(employeeMetaMap.values()).map((m) => m.department).filter(Boolean))
+      ).sort(),
+    [employeeMetaMap]
+  );
+
+  const displayedRecords = useMemo(
+    () =>
+      filterAndSortLiveAttendance(records, employeeMetaMap, {
+        department: departmentFilter,
+      }),
+    [records, employeeMetaMap, departmentFilter]
+  );
 
   const handleLoadMore = async () => {
     if (!nextCursor || loadingMore || backendError?.unavailable) return;
@@ -802,7 +852,23 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
               />
             )}
 
-            {(fromDate || toDate || statusFilter !== 'ALL' || employeeFilter) && (
+            {scope !== 'self' && availableDepartments.length > 0 && (
+              <select
+                aria-label="Filter by department"
+                value={departmentFilter}
+                onChange={(e) => setDepartmentFilter(e.target.value)}
+                className="h-[38px] px-3 border border-[#e6e7ea] bg-white text-[13px] text-[#14161c] focus:border-[#2b8bf2] focus:outline-none cursor-pointer"
+              >
+                <option value="ALL">All Departments</option>
+                {availableDepartments.map((dept) => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {(fromDate || toDate || statusFilter !== 'ALL' || employeeFilter || departmentFilter !== 'ALL') && (
               <button
                 type="button"
                 onClick={() => {
@@ -810,6 +876,7 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
                   setToDate('');
                   setStatusFilter('ALL');
                   setEmployeeFilter('');
+                  setDepartmentFilter('ALL');
                 }}
                 className="h-[38px] px-3 border border-[#e6e7ea] hover:border-[#14161c] text-[12.5px] text-[#4b5563] cursor-pointer"
               >
@@ -819,11 +886,8 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
           </div>
 
           {loading ? (
-            <div className="border border-[#e6e7ea] bg-white p-10 flex items-center justify-center gap-3 text-[13.5px] text-[#7b7f8a]">
-              <Loader2 className="w-4 h-4 animate-spin text-[#2b8bf2]" />
-              <span>Loading authorized attendance records...</span>
-            </div>
-          ) : records.length === 0 ? (
+            <SkeletonKpiStrip count={4} />
+          ) : displayedRecords.length === 0 ? (
             <EmptyState
               message={
                 isUnavailable
@@ -835,8 +899,9 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
             <>
               {/* Mobile Stacked Cards */}
               <div className="md:hidden border border-[#e6e7ea] bg-white divide-y divide-[#e6e7ea]">
-                {records.map((rec) => {
+                {displayedRecords.map((rec) => {
                   const badge = attendanceStatusBadge(rec.attendanceStatus);
+                  const empMeta = employeeMetaMap.get(rec.employeeId);
                   return (
                     <div key={rec.attendanceId} className="p-4 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
@@ -845,7 +910,7 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
                             {formatIsoDateDisplay(rec.workDate)}
                           </div>
                           <div className="text-[12px] text-[#7b7f8a] tabular-nums">
-                            Employee: {rec.employeeId} · {checkInStateLabel(rec.checkInState)}
+                            {empMeta ? `${empMeta.displayName} (${rec.employeeId}) · ${empMeta.department}` : `Employee: ${rec.employeeId}`} · {checkInStateLabel(rec.checkInState)}
                           </div>
                         </div>
                         <StatusLabel tone={badge.tone}>{badge.label}</StatusLabel>
@@ -897,15 +962,25 @@ export function LiveAttendanceView({ userProfile }: LiveAttendanceViewProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#e6e7ea] text-[13.5px]">
-                    {records.map((rec) => {
+                    {displayedRecords.map((rec) => {
                       const badge = attendanceStatusBadge(rec.attendanceStatus);
+                      const empMeta = employeeMetaMap.get(rec.employeeId);
                       return (
                         <tr key={rec.attendanceId} className="hover:bg-[#fafbfc]">
                           <td className="py-3 px-4 font-medium text-[#14161c] tabular-nums whitespace-nowrap">
                             {formatIsoDateDisplay(rec.workDate)}
                           </td>
                           <td className="py-3 px-4 tabular-nums text-[#14161c]">
-                            <code>{rec.employeeId}</code>
+                            {empMeta ? (
+                              <div>
+                                <div className="font-medium text-[#14161c]">{empMeta.displayName}</div>
+                                <div className="text-[11.5px] text-[#7b7f8a]">
+                                  <code>{rec.employeeId}</code> · {empMeta.department}
+                                </div>
+                              </div>
+                            ) : (
+                              <code>{rec.employeeId}</code>
+                            )}
                           </td>
                           <td className="py-3 px-4 tabular-nums whitespace-nowrap">
                             {formatUtcIsoToIstTime(rec.checkInAt)

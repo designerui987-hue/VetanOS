@@ -300,6 +300,7 @@ function parseFirestoreEmployeeDoc(
     phone: typeof data.phone === 'string' ? data.phone : null,
     address: typeof data.address === 'string' ? data.address : null,
     emergencyContact: typeof data.emergencyContact === 'string' ? data.emergencyContact : null,
+    photoPath: typeof data.photoPath === 'string' ? data.photoPath : null,
     createdAt: toIsoStringOrNull(data.createdAt) ?? new Date(0).toISOString(),
     updatedAt: toIsoStringOrNull(data.updatedAt) ?? new Date(0).toISOString(),
     createdByUid: typeof data.createdByUid === 'string' ? data.createdByUid : '',

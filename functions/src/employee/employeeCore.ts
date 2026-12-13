@@ -115,6 +115,7 @@ export function toEmployeeDirectoryDto(record: EmployeeMasterRecord): EmployeeDi
     phone: record.phone ?? null,
     address: record.address ?? null,
     emergencyContact: record.emergencyContact ?? null,
+    photoPath: record.photoPath ?? null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -572,8 +573,38 @@ const ALLOWED_SELF_PROFILE_KEYS = new Set([
   'phone',
   'address',
   'emergencyContact',
+  'photoPath',
   'tenantId',
 ]);
+
+function validateOwnProfilePhotoPath(
+  raw: unknown,
+  tenantId: string,
+  employeeId: string
+): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new ProvisioningError('invalid-argument', 'photoPath must be a string or null.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const expectedPrefix = `tenants/${tenantId}/employees/${employeeId}/profile/`;
+  if (!trimmed.startsWith(expectedPrefix)) {
+    throw new ProvisioningError(
+      'permission-denied',
+      'photoPath must reference only your own authorized profile-photo Storage folder.'
+    );
+  }
+  const fileName = trimmed.slice(expectedPrefix.length);
+  if (!fileName || fileName.length > 128 || fileName.includes('..') || !/^[a-zA-Z0-9._-]+$/.test(fileName)) {
+    throw new ProvisioningError(
+      'invalid-argument',
+      'photoPath contains an invalid profile photo filename.'
+    );
+  }
+  return trimmed;
+}
 
 function sanitizeOptionalPersonalField(
   raw: unknown,
@@ -653,6 +684,12 @@ export async function executeUpdateOwnPersonalProfile(
     );
   }
 
+  const photoPath = validateOwnProfilePhotoPath(
+    rawInput.photoPath,
+    profile.tenantId,
+    employeeId
+  );
+
   const docId = buildEmployeeDocId(profile.tenantId, employeeId);
   const nowIso = (deps.now ? deps.now() : new Date()).toISOString();
 
@@ -684,6 +721,10 @@ export async function executeUpdateOwnPersonalProfile(
     if (emergencyContact !== undefined) {
       next.emergencyContact = emergencyContact;
       updatedFields.push('emergencyContact');
+    }
+    if (photoPath !== undefined) {
+      next.photoPath = photoPath;
+      updatedFields.push('photoPath');
     }
 
     await tx.setEmployee(next);

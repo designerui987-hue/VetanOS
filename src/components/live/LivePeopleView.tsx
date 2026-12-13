@@ -33,11 +33,18 @@ import {
   validateLiveProfileEditRequest,
 } from '../../services/peopleDashboardService';
 import { getAssignableRoles } from '../../services/provisioningPolicy';
+import { isFirebaseStorageConfigured } from '../../lib/firebase';
 import {
   EmployeeDirectoryDto,
   callListEmployees,
   callUpdateOwnPersonalProfile,
 } from '../../services/employeeMasterService';
+import {
+  deleteEmployeeProfilePhoto,
+  formatProfilePhotoStorageError,
+  resolveEmployeeProfilePhotoUrl,
+  uploadEmployeeProfilePhoto,
+} from '../../services/profilePhotoService';
 import {
   ROLE_LABELS,
   UserAccountStatus,
@@ -109,6 +116,8 @@ export function LivePeopleView({ userProfile, onNavigate }: LivePeopleViewProps)
   // Self-service Employee Master Record state (for self_only roles)
   const [selfEmployee, setSelfEmployee] = useState<EmployeeDirectoryDto | null>(null);
   const [selfEmployeeLoading, setSelfEmployeeLoading] = useState(liveScope === 'self_only');
+  const [selfPhotoUrl, setSelfPhotoUrl] = useState<string | null>(null);
+  const storageConfigured = isFirebaseStorageConfigured();
 
   // Cloud Function status-sync state
   const [statusBusyUid, setStatusBusyUid] = useState<string | null>(null);
@@ -142,6 +151,23 @@ export function LivePeopleView({ userProfile, onNavigate }: LivePeopleViewProps)
       cancelled = true;
     };
   }, [liveScope, rbac.principal]);
+
+  useEffect(() => {
+    const path = selfEmployee?.photoPath;
+    if (!path || liveScope !== 'self_only') {
+      setSelfPhotoUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void resolveEmployeeProfilePhotoUrl(path).then((url) => {
+      if (!cancelled) {
+        setSelfPhotoUrl(url);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveScope, selfEmployee?.photoPath]);
 
   const loadDirectory = useCallback(async () => {
     if (!rbac.principal || liveScope !== 'tenant_accounts') {
@@ -314,6 +340,70 @@ export function LivePeopleView({ userProfile, onNavigate }: LivePeopleViewProps)
     });
     setSelfEmployee(updated);
     await refreshProfile();
+  };
+
+  const handleSaveSelfPhotoLive = async (
+    file: File | null,
+    onProgress: (percent: number) => void
+  ) => {
+    if (!rbac.principal) return;
+    const sessionValid = await revalidateSession();
+    if (!sessionValid) {
+      throw new Error('Your session could not be verified as ACTIVE. Please sign in again.');
+    }
+
+    const employeeId = selfEmployee?.employeeId ?? userProfile.employeeId;
+    const oldPath = selfEmployee?.photoPath ?? null;
+
+    if (file === null) {
+      const updated = await callUpdateOwnPersonalProfile({ photoPath: null });
+      setSelfEmployee(updated);
+      setSelfPhotoUrl(null);
+      if (oldPath) {
+        await deleteEmployeeProfilePhoto({
+          sessionMode: 'live',
+          storagePath: oldPath,
+          tenantId: userProfile.tenantId,
+          employeeId,
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    let uploadedPath: string | null = null;
+    try {
+      const { storagePath, downloadUrl } = await uploadEmployeeProfilePhoto({
+        sessionMode: 'live',
+        tenantId: userProfile.tenantId,
+        employeeId,
+        file,
+        onProgress,
+      });
+      uploadedPath = storagePath;
+
+      const updated = await callUpdateOwnPersonalProfile({ photoPath: storagePath });
+      setSelfEmployee(updated);
+      setSelfPhotoUrl(downloadUrl);
+
+      if (oldPath && oldPath !== storagePath) {
+        await deleteEmployeeProfilePhoto({
+          sessionMode: 'live',
+          storagePath: oldPath,
+          tenantId: userProfile.tenantId,
+          employeeId,
+        }).catch(() => {});
+      }
+    } catch (err) {
+      if (uploadedPath) {
+        await deleteEmployeeProfilePhoto({
+          sessionMode: 'live',
+          storagePath: uploadedPath,
+          tenantId: userProfile.tenantId,
+          employeeId,
+        }).catch(() => {});
+      }
+      throw new Error(formatProfilePhotoStorageError(err));
+    }
   };
 
   const handleAccessStatusSync = async (target: UserProfile, nextStatus: UserAccountStatus) => {
@@ -524,6 +614,7 @@ export function LivePeopleView({ userProfile, onNavigate }: LivePeopleViewProps)
           ) : (
             <EmployeeProfileView
               mode="live"
+              storageConfigured={storageConfigured}
               profile={{
                 employeeId: selfEmployee?.employeeId ?? userProfile.employeeId,
                 fullName: selfEmployee?.displayName ?? userProfile.displayName,
@@ -541,9 +632,10 @@ export function LivePeopleView({ userProfile, onNavigate }: LivePeopleViewProps)
                 phone: selfEmployee?.phone ?? null,
                 address: selfEmployee?.address ?? null,
                 emergencyContact: selfEmployee?.emergencyContact ?? null,
-                avatarDataUrl: null,
+                avatarDataUrl: selfPhotoUrl,
               }}
               onSavePersonalInfo={handleSaveSelfPersonalInfo}
+              onSavePhotoLive={handleSaveSelfPhotoLive}
               onOpenPayslips={onNavigate ? () => onNavigate('payroll') : undefined}
             />
           )}

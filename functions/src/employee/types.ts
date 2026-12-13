@@ -52,6 +52,7 @@ export interface EmployeeMasterRecord {
   phone?: string | null;
   address?: string | null;
   emergencyContact?: string | null;
+  photoPath?: string | null;
   createdAt: string;
   updatedAt: string;
   createdByUid: string;
@@ -79,6 +80,7 @@ export interface EmployeeDirectoryDto {
   phone?: string | null;
   address?: string | null;
   emergencyContact?: string | null;
+  photoPath?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -88,6 +90,7 @@ export interface UpdateOwnPersonalProfileInput {
   phone?: string | null;
   address?: string | null;
   emergencyContact?: string | null;
+  photoPath?: string | null;
   tenantId?: string;
 }
 

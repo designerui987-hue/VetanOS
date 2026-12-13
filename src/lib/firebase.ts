@@ -2,6 +2,7 @@ import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import { Auth, getAuth } from 'firebase/auth';
 import { Firestore, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { Functions, getFunctions } from 'firebase/functions';
+import { FirebaseStorage, getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export enum OperationType {
@@ -103,6 +104,7 @@ let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
 let cachedFunctions: Functions | null = null;
+let cachedStorage: FirebaseStorage | null = null;
 let connectionTested = false;
 
 interface ResolvedFirebaseConfig {
@@ -167,6 +169,21 @@ export function getFirebaseFunctions(): Functions {
     cachedFunctions = getFunctions(getFirebaseApp(), 'us-central1');
   }
   return cachedFunctions;
+}
+
+export function isFirebaseStorageConfigured(): boolean {
+  return Boolean(getResolvedFirebaseConfig().storageBucket.trim());
+}
+
+export function getFirebaseStorage(): FirebaseStorage {
+  if (!cachedStorage) {
+    const resolved = getResolvedFirebaseConfig();
+    if (!resolved.storageBucket.trim()) {
+      throw new Error('Firebase Storage bucket is not configured for this environment.');
+    }
+    cachedStorage = getStorage(getFirebaseApp(), `gs://${resolved.storageBucket.replace(/^gs:\/\//, '')}`);
+  }
+  return cachedStorage;
 }
 
 export function handleFirestoreError(

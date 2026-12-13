@@ -9,6 +9,8 @@ import { AlertTriangle, Loader2 } from 'lucide-react';
 import { LandingPage } from './components/LandingPage';
 import { LoginView } from './components/LoginView';
 import { useAuth } from './context/AuthContext';
+import { useRbac } from './hooks/useRbac';
+import { isWorkspaceModuleAuthorized } from './rbac/moduleAccess';
 import { WorkspaceModule, useHrmsStore } from './state/useHrmsStore';
 
 const WorkspaceShell = lazy(() =>
@@ -157,6 +159,12 @@ function VetanOSAppContent() {
     mode: auth.access.mode,
     authenticatedPersona: auth.authenticatedPersona,
   });
+  const rbac = useRbac(store.isDemoPreview ? store.persona : null);
+  const activeModuleAuthorized = isWorkspaceModuleAuthorized(
+    store.activeModule,
+    store.isDemoPreview,
+    rbac.canAccessModule
+  );
 
   // Automatically enter the workspace once a live Firebase sign-in resolves to an ACTIVE profile
   const prevLiveStatusRef = useRef(auth.access.liveStatus);
@@ -254,7 +262,7 @@ function VetanOSAppContent() {
         onExitDemo={handleExitDemo}
       >
         <Suspense fallback={<ModuleLoadingFallback />}>
-          {auth.access.mode === 'live' && auth.userProfile ? (
+          {!activeModuleAuthorized ? null : auth.access.mode === 'live' && auth.userProfile ? (
             <>
               {store.activeModule === 'dashboard' && (
                 <LiveDashboardView

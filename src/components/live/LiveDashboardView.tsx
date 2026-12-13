@@ -222,9 +222,9 @@ export function LiveDashboardView({ userProfile, onNavigate }: LiveDashboardView
               },
               {
                 id: 'hr-collections',
-                label: 'HR Business Records',
-                value: 'Pending',
-                sub: '/employees, /attendance, /leaves, /payroll locked',
+                label: 'Live HR Modules',
+                value: 'Active',
+                sub: '/employees, /attendance, /leaves live · /payroll locked',
                 subTone: 'accent',
               },
             ]}

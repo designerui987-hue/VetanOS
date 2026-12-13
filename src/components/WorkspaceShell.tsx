@@ -33,6 +33,7 @@ import { PERSONAS } from '../data/vetanosSeed';
 import { useRbac } from '../hooks/useRbac';
 import type { RbacModule } from '../rbac';
 import { HrmsStore, WorkspaceModule } from '../state/useHrmsStore';
+import { MODULE_RBAC_MAP, isWorkspaceModuleAuthorized } from '../rbac/moduleAccess';
 import { ConfirmDialog, ModalDialog, PopoverMenu } from './ui';
 
 interface WorkspaceShellProps {
@@ -43,23 +44,6 @@ interface WorkspaceShellProps {
 }
 
 const SIDEBAR_PREF_KEY = 'vetanos_sidebar_collapsed_v1';
-
-const MODULE_RBAC_MAP: Record<WorkspaceModule, RbacModule> = {
-  dashboard: 'dashboard',
-  people: 'people',
-  organization: 'people',
-  onboarding: 'people',
-  documents: 'people',
-  attendance: 'attendance',
-  leave: 'leave',
-  recruitment: 'people',
-  performance: 'people',
-  expenses: 'payroll',
-  assets: 'people',
-  payroll: 'payroll',
-  reports: 'dashboard',
-  settings: 'administration',
-};
 
 const NAV_ITEMS: Array<{
   id: WorkspaceModule;
@@ -137,7 +121,11 @@ export function WorkspaceShell({
     rbac.can('people.view_team') ||
     rbac.can('people.view_all');
   const canClockInOut = rbac.can('attendance.check_in');
-  const activeModuleAuthorized = rbac.canAccessModule(MODULE_RBAC_MAP[store.activeModule]);
+  const activeModuleAuthorized = isWorkspaceModuleAuthorized(
+    store.activeModule,
+    store.isDemoPreview,
+    rbac.canAccessModule
+  );
 
   const unreadCount = store.notifications.filter((n) => !n.read).length;
 

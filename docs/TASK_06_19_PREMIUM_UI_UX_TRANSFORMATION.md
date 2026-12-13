@@ -10,33 +10,33 @@
 | Screen / Component | Initial Visual Audit Findings | TASK 06.19 Transformation |
 |---|---|---|
 | `WorkspaceShell` | Clean light shell, role-scoped sidebar, Quick Jump & entity selector | Preserved strict role/Employee isolation with refined rounded buttons & focus states |
-| `DashboardModule` (Demo) | Flat hairline KPI strip, sharp boxes, no trend or donut distribution charts | Icon-based rounded KPI cards (`KpiStrip`), `TrendLineChartCard` (7-day attendance), `DonutChartCard` (workforce status), rounded panels; Employee self-service excludes org charts |
-| `LiveDashboardView` (Live) | Flat KPI strip without icons, sharp buttons | Icon-based rounded KPI cards (`Users`, `ShieldCheck`, `Lock`, `Database`), rounded buttons, zero fake Live metrics |
+| `DashboardModule` (Demo) | Flat hairline KPI strip, no trend or donut distribution charts | Icon-based KPI cards (`KpiStrip`), `TrendLineChartCard` (7-day attendance), `DonutChartCard` (workforce status), sharp-edged panels; Employee self-service excludes org charts |
+| `LiveDashboardView` (Live) | Flat KPI strip without icons | Icon-based KPI cards (`Users`, `ShieldCheck`, `Lock`, `Database`), zero fake Live metrics |
 | `PeopleModule` & `LivePeopleView` | Employee self-service already upgraded to `EmployeeProfileView` in TASK 06.17/06.18 | Benefits automatically from upgraded `Card`, `Button`, `StatusLabel`, `DataTable`, and `EmployeeProfileView` |
-| `OrganizationModule` | Text KPI strip + plain table | Icon KPI cards + `BarChartCard` (headcount by department) + `DonutChartCard` (office footprint) + rounded filter pills |
+| `OrganizationModule` | Text KPI strip + plain table | Icon KPI cards + `BarChartCard` (headcount by department) + `DonutChartCard` (office footprint) |
 | `RecruitmentModule` | Text KPI strip + 2 plain tables | Icon KPI cards (`Briefcase`, `Users`, `CheckCircle2`) + `DonutChartCard` (candidate pipeline stages) |
 | `PerformanceModule` | Text KPI strip + plain table | Icon KPI cards (`Target`, `TrendingUp`, `Award`) + `ProgressListCard` (OKR completion bars) |
 | `OnboardingModule` | Text KPI strip + plain table | Icon KPI cards (`ClipboardList`, `CheckCircle2`, `Clock`) + `ProgressListCard` (overall new-hire readiness) |
 | `ExpensesModule` | Text KPI strip + plain table | Icon KPI cards (`Receipt`, `Clock`, `IndianRupee`) + `BarChartCard` (expense claims by category) |
 | `AssetsModule` | Text KPI strip + plain table | Icon KPI cards (`Laptop`, `CheckCircle2`, `Wrench`) + `DonutChartCard` (asset allocation overview) |
 | `DocumentsModule` | Text KPI strip + plain table | Icon KPI cards (`FileText`, `CheckCircle2`, `Clock`) + strict Employee owner/policy scoping |
-| `ReportsModule` | Existing `BarChartCard` + `DonutChartCard` | Inherits upgraded `rounded-xl` chart cards, empty states, and accessible labels |
+| `ReportsModule` | Existing `BarChartCard` + `DonutChartCard` | Inherits upgraded chart cards, empty states, and accessible labels |
 | `AttendanceModule`, `LeaveModule`, `PayrollModule`, `SettingsModule`, `Live*View` | Shared primitives (`Card`, `KpiStrip`, `DataTable`, `StatusLabel`, `Button`, `EmptyState`) | Automatically upgraded across all modules via shared design-system primitives |
 
 ---
 
 ## 2. Design-System Decisions & Shared Components Upgraded
 
-Preserved VetanOS brand tokens (`#2b8bf2` Blue, `#14161c` Ink, `#7b7f8a` Muted, `#e6e7ea` Border, `#ffffff` Paper, `#f7f8fa` Surface, `Inter Tight` & `Newsreader` typography) while modernizing geometry and visual hierarchy:
+Preserved VetanOS brand tokens (`#2b8bf2` Blue, `#14161c` Ink, `#7b7f8a` Muted, `#e6e7ea` Border, `#ffffff` Paper, `#f7f8fa` Surface, `Inter Tight` & `Newsreader` typography) and sharp 0px architectural edges across all cards, buttons, tables, and badges:
 
-- **`Card.tsx`**: `rounded-xl`, `shadow-[var(--shadow-card)]`, smooth hover elevation on `interactive` cards.
-- **`KpiStrip.tsx`**: Transformed from flat hairline cells into individual `rounded-xl` white KPI cards with contextual `lucide-react` icon badges (`iconTone`: `accent`, `ok`, `warn`, `danger`, `neutral`), optional `trend` pills, and large tabular metrics.
+- **`Card.tsx`**: Crisp `1px` bordered white cards with `shadow-[var(--shadow-card)]` and subtle hover elevation on `interactive` cards.
+- **`KpiStrip.tsx`**: Individual sharp-edged white KPI cards with contextual `lucide-react` icon badges (`iconTone`: `accent`, `ok`, `warn`, `danger`, `neutral`), optional `trend` pills, and large tabular metrics.
 - **`SvgCharts.tsx` & `index.ts`**:
-  - `BarChartCard` & `DonutChartCard`: `rounded-xl`, rounded bar tracks, center total metric inside donut ring, empty-state placeholders, and accessible `role="img"` + `aria-label`.
+  - `BarChartCard` & `DonutChartCard`: Crisp bordered cards, center total metric inside donut ring, empty-state placeholders, and accessible `role="img"` + `aria-label`.
   - Added `TrendLineChartCard` (SVG line + soft area chart with gridlines, hover tooltips, empty state) and `ProgressListCard` (structured progress bars).
-- **`DataTable.tsx`**: `rounded-xl` container with controlled horizontal overflow (`overflow-x-auto`).
-- **`StatusLabel.tsx`**: `rounded-full` pill badges with semantic border/background tints and status dots.
-- **`Button.tsx` & `EmptyState.tsx`**: Consistent `rounded-lg` / `rounded-xl` radii and accessible focus rings.
+- **`DataTable.tsx`**: Bordered container with controlled horizontal overflow (`overflow-x-auto`).
+- **`StatusLabel.tsx`**: Crisp bordered status badges with semantic background tints and status dots.
+- **`Button.tsx` & `EmptyState.tsx`**: Consistent sharp-edged geometry and accessible focus rings.
 
 ---
 

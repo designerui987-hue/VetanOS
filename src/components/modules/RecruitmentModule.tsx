@@ -64,7 +64,7 @@ export function RecruitmentModule({ store }: { store: HrmsStore }) {
           <button
             type="button"
             onClick={() => advanceCandidate(c.id)}
-            className="h-[30px] px-2.5 rounded-lg border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12px] font-medium text-[#14161c] cursor-pointer"
+            className="h-[30px] px-2.5 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12px] font-medium text-[#14161c] cursor-pointer"
           >
             Advance Stage
           </button>

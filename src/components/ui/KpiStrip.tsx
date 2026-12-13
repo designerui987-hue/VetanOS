@@ -58,7 +58,7 @@ export function KpiStrip({ items, columns = 4, compact = false }: KpiStripProps)
         const iconToneClass = ICON_TONE_CLASS[item.iconTone ?? 'accent'];
         const cardClass = `${
           compact ? 'p-4' : 'p-5'
-        } rounded-xl border border-[#e6e7ea] bg-white shadow-[var(--shadow-card)] text-left`;
+        } border border-[#e6e7ea] bg-white shadow-[var(--shadow-card)] text-left`;
 
         const inner = (
           <>
@@ -72,7 +72,7 @@ export function KpiStrip({ items, columns = 4, compact = false }: KpiStripProps)
               {item.icon && (
                 <span
                   aria-hidden="true"
-                  className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${iconToneClass}`}
+                  className={`w-9 h-9 border flex items-center justify-center shrink-0 ${iconToneClass}`}
                 >
                   {item.icon}
                 </span>
@@ -87,7 +87,7 @@ export function KpiStrip({ items, columns = 4, compact = false }: KpiStripProps)
                 {item.value}
               </div>
               {item.trend && (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#f2f7fe] text-[#2b8bf2] border border-[#dbeafe] shrink-0">
+                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium bg-[#f2f7fe] text-[#2b8bf2] border border-[#dbeafe] shrink-0">
                   {item.trend}
                 </span>
               )}

@@ -41,7 +41,7 @@ export function Button({
       whileTap={!isDisabled ? { scale: 0.985 } : undefined}
       transition={{ duration: 0.12 }}
       disabled={isDisabled}
-      className={`inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...(rest as Record<string, unknown>)}
     >
       {loading && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}

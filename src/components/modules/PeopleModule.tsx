@@ -9,6 +9,8 @@ import {
   calculateIndianPayroll,
   formatINR,
 } from '../../data/vetanosSeed';
+import { DEMO_DOCUMENTS } from '../../demo/demoSeedExpanded';
+import { EmployeeProfileView } from '../EmployeeProfileView';
 import { useRbac } from '../../hooks/useRbac';
 import {
   filterDemoEmployees,
@@ -242,6 +244,57 @@ export function PeopleModule({ store }: PeopleModuleProps) {
   const filteredIds = new Set(filtered.map((e) => e.id));
   const orgRoots = filtered.filter((e) => !e.managerId || !filteredIds.has(e.managerId));
   const effectiveSubView: 'directory' | 'org' = isSelfOnly ? 'directory' : subView;
+
+  if (isSelfOnly) {
+    const selfEmp = scopedEmployees[0] ?? null;
+    if (!selfEmp) {
+      return <EmptyState message="No employee record is linked to your current scope." />;
+    }
+    const entity = LEGAL_ENTITIES.find((le) => le.id === selfEmp.entityId);
+    const manager = selfEmp.managerId
+      ? store.allTenantEmployees.find((m) => m.id === selfEmp.managerId)
+      : null;
+    const extras = store.selfProfileExtras;
+    const selfDocs = DEMO_DOCUMENTS.filter(
+      (d) => d.ownerName === selfEmp.name || d.category === 'POLICY'
+    ).map((d) => ({
+      id: d.id,
+      title: d.title,
+      category: d.category,
+      updatedDate: d.updatedDate,
+      verified: d.verified,
+    }));
+
+    return (
+      <EmployeeProfileView
+        mode="demo"
+        profile={{
+          employeeId: selfEmp.code,
+          fullName: selfEmp.name,
+          preferredName: extras.preferredName ?? null,
+          jobTitle: selfEmp.designation,
+          department: selfEmp.department,
+          employmentStatus: selfEmp.status,
+          employmentType: 'Full-Time',
+          joiningDate: selfEmp.joinDate,
+          managerName: manager?.name ?? 'HR Operations',
+          workLocation: selfEmp.location,
+          legalEntity: entity?.name ?? selfEmp.entityId,
+          workEmail: selfEmp.email,
+          personalEmail: extras.personalEmail ?? null,
+          phone: extras.phone ?? null,
+          address: extras.address ?? null,
+          emergencyContact: extras.emergencyContact ?? null,
+          avatarDataUrl: extras.avatarDataUrl ?? null,
+        }}
+        documents={selfDocs}
+        onSavePersonalInfo={(patch) => store.updateSelfPersonalProfile(patch)}
+        onSavePhotoDemo={(avatarDataUrl) => store.updateSelfPersonalProfile({ avatarDataUrl })}
+        onOpenPayslips={() => store.setActiveModule('payroll')}
+        onOpenDocuments={() => store.setActiveModule('documents')}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">

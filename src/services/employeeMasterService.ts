@@ -31,6 +31,11 @@ export interface EmployeeDirectoryDto {
   employmentStatus: EmploymentStatus;
   workLocation: string;
   userUid: string | null;
+  preferredName?: string | null;
+  personalEmail?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -173,6 +178,25 @@ export async function callUpdateEmployee(
 ): Promise<EmployeeDirectoryDto> {
   const functions = getFirebaseFunctions();
   const fn = httpsCallable<UpdateEmployeeRequest, EmployeeDirectoryDto>(functions, 'updateEmployee');
+  const res = await fn(input);
+  return res.data;
+}
+
+export interface UpdateOwnPersonalProfileRequest {
+  preferredName?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
+}
+
+export async function callUpdateOwnPersonalProfile(
+  input: UpdateOwnPersonalProfileRequest
+): Promise<EmployeeDirectoryDto> {
+  const functions = getFirebaseFunctions();
+  const fn = httpsCallable<UpdateOwnPersonalProfileRequest, EmployeeDirectoryDto>(
+    functions,
+    'updateOwnPersonalProfile'
+  );
   const res = await fn(input);
   return res.data;
 }

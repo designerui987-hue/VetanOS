@@ -33,7 +33,11 @@ import { PERSONAS } from '../data/vetanosSeed';
 import { useRbac } from '../hooks/useRbac';
 import type { RbacModule } from '../rbac';
 import { HrmsStore, WorkspaceModule } from '../state/useHrmsStore';
-import { MODULE_RBAC_MAP, isWorkspaceModuleAuthorized } from '../rbac/moduleAccess';
+import {
+  MODULE_RBAC_MAP,
+  isEmployeeSelfServiceRole,
+  isWorkspaceModuleAuthorized,
+} from '../rbac/moduleAccess';
 import { ConfirmDialog, ModalDialog, PopoverMenu } from './ui';
 
 interface WorkspaceShellProps {
@@ -107,24 +111,40 @@ export function WorkspaceShell({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   const rbac = useRbac(store.isDemoPreview ? store.persona : null);
-  const visibleNavItems = useMemo(
-    () =>
-      NAV_ITEMS.filter(
-        (item) =>
-          (!item.demoOnly || store.isDemoPreview) &&
-          rbac.canAccessModule(MODULE_RBAC_MAP[item.id])
-      ),
-    [rbac, store.isDemoPreview]
-  );
+  const isEmployeePortal = isEmployeeSelfServiceRole(rbac.principal?.role ?? store.persona.role);
+  const visibleNavItems = useMemo(() => {
+    const employeeOverrides: Partial<Record<WorkspaceModule, { label: string; section: string }>> = {
+      dashboard: { label: 'My Home', section: 'My Workspace' },
+      attendance: { label: 'My Attendance', section: 'My Work' },
+      leave: { label: 'My Leave & Holidays', section: 'My Work' },
+      people: { label: 'My Profile', section: 'My Information' },
+      documents: { label: 'My Documents', section: 'My Information' },
+      payroll: { label: 'My Payslips', section: 'My Compensation' },
+    };
+    return NAV_ITEMS.filter((item) =>
+      isWorkspaceModuleAuthorized(
+        item.id,
+        store.isDemoPreview,
+        rbac.canAccessModule,
+        rbac.principal?.role ?? store.persona.role
+      )
+    ).map((item) =>
+      isEmployeePortal && employeeOverrides[item.id]
+        ? { ...item, ...employeeOverrides[item.id] }
+        : item
+    );
+  }, [isEmployeePortal, rbac, store.isDemoPreview, store.persona.role]);
   const canSearchEmployees =
-    rbac.can('people.view_directory') ||
-    rbac.can('people.view_team') ||
-    rbac.can('people.view_all');
+    !isEmployeePortal &&
+    (rbac.can('people.view_directory') ||
+      rbac.can('people.view_team') ||
+      rbac.can('people.view_all'));
   const canClockInOut = rbac.can('attendance.check_in');
   const activeModuleAuthorized = isWorkspaceModuleAuthorized(
     store.activeModule,
     store.isDemoPreview,
-    rbac.canAccessModule
+    rbac.canAccessModule,
+    rbac.principal?.role ?? store.persona.role
   );
 
   const unreadCount = store.notifications.filter((n) => !n.read).length;
@@ -579,8 +599,8 @@ export function WorkspaceShell({
                 </span>
               </button>
 
-              {/* Legal Entity Selector (Demo Preview only until live entities migrate) */}
-              {store.isDemoPreview && (
+              {/* Legal Entity Selector (Demo Preview non-Employee roles only) */}
+              {store.isDemoPreview && !isEmployeePortal && (
                 <div className="relative flex items-center border border-[#e6e7ea] h-[36px] px-2.5 bg-white">
                   <Building2 className="w-3.5 h-3.5 text-[#2b8bf2] mr-1.5 shrink-0" />
                   <select

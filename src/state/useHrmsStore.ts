@@ -92,6 +92,31 @@ type PersistedData = SeedDataset;
 /** Dedicated localStorage keys strictly reserved for Demo Preview Mode. */
 export const DEMO_DATA_STORAGE_KEY = 'vetanos_demo_preview_hrms_v1';
 export const DEMO_SESSION_STORAGE_KEY = 'vetanos_demo_preview_session_v1';
+export const DEMO_SELF_PROFILE_STORAGE_KEY = 'vetanos_demo_preview_self_profile_v1';
+
+export interface SelfPersonalProfileExtras {
+  preferredName?: string | null;
+  personalEmail?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
+  avatarDataUrl?: string | null;
+}
+
+function loadDemoSelfProfiles(): Record<string, SelfPersonalProfileExtras> {
+  try {
+    const raw = localStorage.getItem(DEMO_SELF_PROFILE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, SelfPersonalProfileExtras>;
+      }
+    }
+  } catch {
+    // ignore malformed demo self profile storage
+  }
+  return {};
+}
 const LIVE_MODULES: readonly LiveWorkspaceModule[] = [
   'dashboard',
   'people',
@@ -261,6 +286,9 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
   const [personaId, setPersonaId] = useState<string>(() =>
     isDemoPreview ? loadDemoSessionPersonaId() : PERSONAS[0].id
   );
+  const [selfProfileByEmployeeId, setSelfProfileByEmployeeId] = useState<
+    Record<string, SelfPersonalProfileExtras>
+  >(() => (isDemoPreview ? loadDemoSelfProfiles() : {}));
   const [entityFilter, setEntityFilter] = useState<string>('ALL');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -277,7 +305,9 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
       dataRef.current = demoData;
       setData(demoData);
       setPersonaId(loadDemoSessionPersonaId());
+      setSelfProfileByEmployeeId(loadDemoSelfProfiles());
     } else {
+      setSelfProfileByEmployeeId({});
       const emptyLive = createEmptyLiveDataset();
       dataRef.current = emptyLive;
       setData(emptyLive);
@@ -788,12 +818,44 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
       return;
     }
     localStorage.removeItem(DEMO_DATA_STORAGE_KEY);
+    localStorage.removeItem(DEMO_SELF_PROFILE_STORAGE_KEY);
+    setSelfProfileByEmployeeId({});
     commitDemoData(createInitialSeedData());
     pushToast(
       'Demo data restored',
       `Seeded Meridian Cloud & Apex FinTech records refreshed for ${currentMonthLabelIst()}.`
     );
   }, [commitDemoData, pushToast, sessionMode]);
+
+  const selfProfileExtras: SelfPersonalProfileExtras = useMemo(() => {
+    if (!isDemoPreview) return {};
+    const empKey = persona.employeeId ?? persona.id;
+    return selfProfileByEmployeeId[empKey] ?? {};
+  }, [isDemoPreview, persona.employeeId, persona.id, selfProfileByEmployeeId]);
+
+  const updateSelfPersonalProfile = useCallback(
+    (patch: SelfPersonalProfileExtras) => {
+      if (!canRunDemoMutation(sessionMode)) return;
+      const empKey = persona.employeeId ?? persona.id;
+      setSelfProfileByEmployeeId((prev) => {
+        const next: Record<string, SelfPersonalProfileExtras> = {
+          ...prev,
+          [empKey]: {
+            ...(prev[empKey] ?? {}),
+            ...patch,
+          },
+        };
+        try {
+          localStorage.setItem(DEMO_SELF_PROFILE_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore localStorage quota errors in Demo Preview
+        }
+        return next;
+      });
+      pushToast('Personal profile updated', 'Your Demo Preview personal details were saved.');
+    },
+    [persona.employeeId, persona.id, pushToast, sessionMode]
+  );
 
   return {
     view,
@@ -839,6 +901,8 @@ export function useHrmsStore(authContext?: HrmsStoreAuthContext) {
     canApproveForEmployee,
     addEmployee,
     updateEmployee,
+    selfProfileExtras,
+    updateSelfPersonalProfile,
     toggleEmployeeTaxRegime,
     clockToggleSelf,
     submitRegularization,

@@ -6,7 +6,13 @@ import { DataTable, KpiStrip, PageHeader, StatusLabel, type DataTableColumn } fr
 export function DocumentsModule({ store }: { store: HrmsStore }) {
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | DemoEmployeeDoc['category']>('ALL');
 
-  const rows = DEMO_DOCUMENTS.filter(
+  const scopedDocuments = store.isEmployeeSelfService
+    ? DEMO_DOCUMENTS.filter(
+        (d) => d.ownerName === store.persona.name || d.category === 'POLICY'
+      )
+    : DEMO_DOCUMENTS;
+
+  const rows = scopedDocuments.filter(
     (d) => categoryFilter === 'ALL' || d.category === categoryFilter
   );
 
@@ -30,15 +36,19 @@ export function DocumentsModule({ store }: { store: HrmsStore }) {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={`Demo Preview · ${store.tenantId} · Policy & Employee Vault`}
-        title="Employee Documents"
+        eyebrow={
+          store.isEmployeeSelfService
+            ? `Demo Preview · Self-Service · Personal & Policy Documents`
+            : `Demo Preview · ${store.tenantId} · Policy & Employee Vault`
+        }
+        title={store.isEmployeeSelfService ? 'My Documents' : 'Employee Documents'}
       />
 
       <KpiStrip
         items={[
-          { id: 'total-docs', label: 'Total Documents', value: String(DEMO_DOCUMENTS.length) },
-          { id: 'verified-docs', label: 'Verified', value: String(DEMO_DOCUMENTS.filter((d) => d.verified).length) },
-          { id: 'pending-docs', label: 'Pending Review', value: String(DEMO_DOCUMENTS.filter((d) => !d.verified).length) },
+          { id: 'total-docs', label: 'Total Documents', value: String(scopedDocuments.length) },
+          { id: 'verified-docs', label: 'Verified', value: String(scopedDocuments.filter((d) => d.verified).length) },
+          { id: 'pending-docs', label: 'Pending Review', value: String(scopedDocuments.filter((d) => !d.verified).length) },
         ]}
       />
 

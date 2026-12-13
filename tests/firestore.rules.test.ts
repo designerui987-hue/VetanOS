@@ -515,8 +515,12 @@ describe('VetanOS Firestore Security Rules (Emulator Verification)', () => {
       'employees/emp-1',
       'attendance/att-1',
       'leaves/lv-1',
+      'leaveBalances/meridian-cloud__emp-1__2026',
+      'holidays/meridian-cloud__2026-01-26',
       'payroll/run-2026-12',
       'compensation/comp-1',
+      'payslips/ps-1',
+      'payrollPeriodLocks/meridian-cloud__2026-12',
       'auditLogs/evt-1',
       'arbitraryCollection/doc-1',
     ];

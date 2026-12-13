@@ -78,6 +78,7 @@ import type {
   ListPayslipsInput,
   ListSalaryStructuresInput,
   LockPayrollRunInput,
+  PayrollPeriodLockDoc,
   PayrollRunDoc,
   PayslipDoc,
   PreparePayrollRunInput,
@@ -1993,7 +1994,9 @@ function parseFirestoreSalaryStructureDoc(
     structureId: typeof data.structureId === 'string' ? data.structureId : id,
     tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
     employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    version: typeof data.version === 'number' && data.version >= 1 ? data.version : 1,
     effectiveFrom: typeof data.effectiveFrom === 'string' ? data.effectiveFrom : '',
+    effectiveTo: typeof data.effectiveTo === 'string' ? data.effectiveTo : null,
     currency: 'INR',
     basicMonthly: typeof data.basicMonthly === 'number' ? data.basicMonthly : 0,
     allowancesMonthly: typeof data.allowancesMonthly === 'number' ? data.allowancesMonthly : 0,
@@ -2006,6 +2009,21 @@ function parseFirestoreSalaryStructureDoc(
     notes: typeof data.notes === 'string' ? data.notes : null,
     updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
     updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+  };
+}
+
+function parseFirestorePeriodLockDoc(
+  id: string,
+  data: Record<string, unknown>
+): PayrollPeriodLockDoc {
+  return {
+    lockId: typeof data.lockId === 'string' ? data.lockId : id,
+    tenantId: typeof data.tenantId === 'string' ? data.tenantId : '',
+    runId: typeof data.runId === 'string' ? data.runId : '',
+    periodCode: typeof data.periodCode === 'string' ? data.periodCode : '',
+    periodStart: typeof data.periodStart === 'string' ? data.periodStart : '',
+    periodEnd: typeof data.periodEnd === 'string' ? data.periodEnd : '',
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
   };
 }
 
@@ -2027,6 +2045,10 @@ function parseFirestorePayrollRunDoc(id: string, data: Record<string, unknown>):
     modifiedByUids: Array.isArray(data.modifiedByUids)
       ? data.modifiedByUids.filter((u): u is string => typeof u === 'string')
       : [],
+    calculationCount: typeof data.calculationCount === 'number' ? data.calculationCount : 0,
+    lastCalculatedAt: typeof data.lastCalculatedAt === 'string' ? data.lastCalculatedAt : null,
+    lastCalculatedByUid:
+      typeof data.lastCalculatedByUid === 'string' ? data.lastCalculatedByUid : null,
     submittedForReviewAt:
       typeof data.submittedForReviewAt === 'string' ? data.submittedForReviewAt : null,
     submittedForReviewByUid:
@@ -2056,6 +2078,9 @@ function parseFirestorePayslipDoc(id: string, data: Record<string, unknown>): Pa
     periodEnd: typeof data.periodEnd === 'string' ? data.periodEnd : '',
     stage: (data.stage as PayslipDoc['stage']) ?? 'DRAFT',
     currency: 'INR',
+    salaryStructureId: typeof data.salaryStructureId === 'string' ? data.salaryStructureId : '',
+    salaryStructureVersion:
+      typeof data.salaryStructureVersion === 'number' ? data.salaryStructureVersion : 1,
     basicMonthly: typeof data.basicMonthly === 'number' ? data.basicMonthly : 0,
     allowancesMonthly: typeof data.allowancesMonthly === 'number' ? data.allowancesMonthly : 0,
     otherEarningsMonthly:
@@ -2118,11 +2143,29 @@ function buildPayrollDeps(): PayrollCoreDependencies {
           setSalaryStructure: async (doc: SalaryStructureDoc) => {
             tx.set(db.collection('compensation').doc(doc.structureId), { ...doc });
           },
+          listEmployeeSalaryStructures: async (tenantId: string, employeeId: string) => {
+            const snap = await tx.get(
+              db
+                .collection('compensation')
+                .where('tenantId', '==', tenantId)
+                .where('employeeId', '==', employeeId)
+            );
+            return snap.docs.map((d) => parseFirestoreSalaryStructureDoc(d.id, d.data()));
+          },
           listTenantSalaryStructures: async (tenantId: string) => {
             const snap = await tx.get(
               db.collection('compensation').where('tenantId', '==', tenantId)
             );
             return snap.docs.map((d) => parseFirestoreSalaryStructureDoc(d.id, d.data()));
+          },
+          getPeriodLock: async (lockId: string) => {
+            const snap = await tx.get(db.collection('payrollPeriodLocks').doc(lockId));
+            if (!snap.exists) return null;
+            const data = snap.data();
+            return data ? parseFirestorePeriodLockDoc(snap.id, data) : null;
+          },
+          setPeriodLock: async (lock: PayrollPeriodLockDoc) => {
+            tx.set(db.collection('payrollPeriodLocks').doc(lock.lockId), { ...lock });
           },
           getPayrollRun: async (runId: string) => {
             const snap = await tx.get(db.collection('payroll').doc(runId));
@@ -2150,6 +2193,9 @@ function buildPayrollDeps(): PayrollCoreDependencies {
           },
           setPayslip: async (payslip: PayslipDoc) => {
             tx.set(db.collection('payslips').doc(payslip.payslipId), { ...payslip });
+          },
+          deletePayslip: async (payslipId: string) => {
+            tx.delete(db.collection('payslips').doc(payslipId));
           },
           writeAuditEvent: async (event) => {
             const auditRef = db.collection('auditLogs').doc();

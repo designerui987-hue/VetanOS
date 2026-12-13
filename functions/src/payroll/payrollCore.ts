@@ -21,6 +21,7 @@ import {
   LockPayrollRunInput,
   PAYROLL_CURRENCY,
   PayrollCompensationScope,
+  PayrollPeriodLockDoc,
   PayrollRunDoc,
   PayslipDoc,
   PreparePayrollRunInput,
@@ -30,11 +31,15 @@ import {
   UpsertSalaryStructureInput,
   VALID_PAYROLL_STAGES,
   buildPayslipId,
-  buildSalaryStructureId,
+  buildPeriodLockId,
+  buildVersionedSalaryStructureId,
   doPayrollPeriodsOverlap,
+  enumerateYearMonths,
   isValidPayrollDate,
   isValidPeriodCode,
   roundCurrency,
+  selectEffectiveSalaryStructure,
+  subtractOneDay,
 } from './types';
 
 export interface PayrollCallerAuth {
@@ -76,12 +81,19 @@ export class PayrollCoreError extends Error {
 export interface PayrollTransactionContext {
   getSalaryStructure: (structureId: string) => Promise<SalaryStructureDoc | null>;
   setSalaryStructure: (doc: SalaryStructureDoc) => Promise<void>;
+  listEmployeeSalaryStructures: (
+    tenantId: string,
+    employeeId: string
+  ) => Promise<SalaryStructureDoc[]>;
   listTenantSalaryStructures: (tenantId: string) => Promise<SalaryStructureDoc[]>;
+  getPeriodLock: (lockId: string) => Promise<PayrollPeriodLockDoc | null>;
+  setPeriodLock: (lock: PayrollPeriodLockDoc) => Promise<void>;
   getPayrollRun: (runId: string) => Promise<PayrollRunDoc | null>;
   setPayrollRun: (run: PayrollRunDoc) => Promise<void>;
   listTenantPayrollRuns: (tenantId: string) => Promise<PayrollRunDoc[]>;
   listRunPayslips: (tenantId: string, runId: string) => Promise<PayslipDoc[]>;
   setPayslip: (payslip: PayslipDoc) => Promise<void>;
+  deletePayslip: (payslipId: string) => Promise<void>;
   writeAuditEvent: (event: AuditEventRecord) => Promise<void>;
 }
 
@@ -142,6 +154,40 @@ function sanitizeOptionalText(raw: unknown, fieldName: string, maxLen: number): 
   return clean;
 }
 
+const PRIVILEGED_CLIENT_KEYS = new Set([
+  'uid',
+  'role',
+  'status',
+  'preparedByUid',
+  'modifiedByUids',
+  'approvedByUid',
+  'rejectedByUid',
+  'lockedByUid',
+  'exportedByUid',
+  'submittedForReviewByUid',
+  'stage',
+]);
+
+function assertNoPrivilegedClientKeys(input: unknown): void {
+  if (!input || typeof input !== 'object') return;
+  for (const key of Object.keys(input as Record<string, unknown>)) {
+    if (PRIVILEGED_CLIENT_KEYS.has(key)) {
+      throw new PayrollCoreError(
+        'invalid-argument',
+        `Privileged server-controlled field '${key}' cannot be supplied by clients.`
+      );
+    }
+  }
+}
+
+function validateCursor(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(raw.trim())) {
+    throw new PayrollCoreError('invalid-argument', 'Invalid pagination cursor format.');
+  }
+  return raw.trim();
+}
+
 function validateMoney(raw: unknown, fieldName: string): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 100_000_000) {
     throw new PayrollCoreError(
@@ -159,6 +205,12 @@ async function resolveVerifiedPayrollActor(
 ): Promise<VerifiedPayrollActor> {
   if (!auth || !auth.uid) {
     throw new PayrollCoreError('unauthenticated', 'Authentication is required for payroll operations.');
+  }
+  if (auth.emailVerified !== true) {
+    throw new PayrollCoreError(
+      'permission-denied',
+      'Your company email address must be verified before performing payroll actions.'
+    );
   }
 
   const profile = await deps.getUserProfile(auth.uid);
@@ -205,17 +257,21 @@ async function resolveVerifiedPayrollActor(
     );
   }
 
-  const email =
-    typeof auth.email === 'string' && auth.email.trim()
-      ? auth.email.trim()
-      : typeof profile.email === 'string' && profile.email.trim()
-        ? profile.email.trim()
-        : `${auth.uid}@vetanos.local`;
+  const authEmail = typeof auth.email === 'string' ? auth.email.trim().toLowerCase() : '';
+  const profileEmail =
+    typeof profile.email === 'string' ? profile.email.trim().toLowerCase() : '';
+  if (profileEmail && authEmail && profileEmail !== authEmail) {
+    throw new PayrollCoreError(
+      'permission-denied',
+      'Authenticated email does not match stored user profile email.'
+    );
+  }
+  const email = profileEmail || authEmail || `${auth.uid}@vetanos.local`;
 
   const principal: TrustedAuthPrincipal = {
     uid: auth.uid,
     email,
-    emailVerified: auth.emailVerified !== false,
+    emailVerified: true,
     tenantId,
     employeeId,
     role: profile.role,
@@ -238,6 +294,7 @@ export async function executeUpsertSalaryStructure(
   input: Partial<UpsertSalaryStructureInput> | undefined,
   deps: PayrollCoreDependencies
 ): Promise<SalaryStructureDoc> {
+  assertNoPrivilegedClientKeys(input);
   const actor = await resolveVerifiedPayrollActor(auth, deps, input?.tenantId);
   const authz = authorizeAction(actor.principal, 'compensation.manage', {
     tenantId: actor.tenantId,
@@ -254,6 +311,7 @@ export async function executeUpsertSalaryStructure(
   if (!isValidPayrollDate(input?.effectiveFrom)) {
     throw new PayrollCoreError('invalid-argument', 'effectiveFrom must be a valid YYYY-MM-DD date.');
   }
+  const effectiveFrom = input.effectiveFrom;
 
   const exists = await deps.employeeExistsInTenant(actor.tenantId, employeeId);
   if (!exists) {
@@ -275,15 +333,50 @@ export async function executeUpsertSalaryStructure(
   const notes = sanitizeOptionalText(input?.notes, 'notes', 250);
 
   const nowIso = (deps.now ? deps.now() : new Date()).toISOString();
-  const structureId = buildSalaryStructureId(actor.tenantId, employeeId);
+  const structureId = buildVersionedSalaryStructureId(actor.tenantId, employeeId, effectiveFrom);
 
   return deps.runTransaction(async (tx) => {
-    const existing = await tx.getSalaryStructure(structureId);
+    const existingVersions = await tx.listEmployeeSalaryStructures(actor.tenantId, employeeId);
+    const exactSameDate = existingVersions.find(
+      (v) => v.structureId === structureId || v.effectiveFrom === effectiveFrom
+    );
+    if (exactSameDate) {
+      throw new PayrollCoreError(
+        'already-exists',
+        `A salary version already exists effective ${effectiveFrom}. Historical salary versions cannot be overwritten.`
+      );
+    }
+
+    const sortedDesc = [...existingVersions].sort((a, b) =>
+      b.effectiveFrom.localeCompare(a.effectiveFrom)
+    );
+    const latest = sortedDesc[0];
+    if (latest && effectiveFrom <= latest.effectiveFrom) {
+      throw new PayrollCoreError(
+        'failed-precondition',
+        `New salary version effectiveFrom (${effectiveFrom}) must be strictly after the latest existing version (${latest.effectiveFrom}).`
+      );
+    }
+
+    if (latest && !latest.effectiveTo) {
+      await tx.setSalaryStructure({
+        ...latest,
+        effectiveTo: subtractOneDay(effectiveFrom),
+        updatedAt: nowIso,
+        updatedByUid: actor.uid,
+      });
+    }
+
+    const nextVersion =
+      existingVersions.reduce((max, v) => Math.max(max, v.version ?? 1), 0) + 1;
+
     const doc: SalaryStructureDoc = {
       structureId,
       tenantId: actor.tenantId,
       employeeId,
-      effectiveFrom: input.effectiveFrom!,
+      version: nextVersion,
+      effectiveFrom,
+      effectiveTo: null,
       currency: PAYROLL_CURRENCY,
       basicMonthly,
       allowancesMonthly,
@@ -315,7 +408,8 @@ export async function executeUpsertSalaryStructure(
           employeeId,
         },
         metadata: {
-          action: existing ? 'UPDATED' : 'CREATED',
+          action: existingVersions.length > 0 ? 'REVISED' : 'CREATED',
+          version: nextVersion,
           effectiveFrom: doc.effectiveFrom,
           currency: PAYROLL_CURRENCY,
         },
@@ -375,7 +469,7 @@ export async function executeListSalaryStructures(
     tenantId: actor.tenantId,
     employeeIds,
     limit,
-    cursor: input?.cursor ?? null,
+    cursor: validateCursor(input?.cursor),
   });
 
   return {
@@ -390,6 +484,7 @@ export async function executePreparePayrollRun(
   input: Partial<PreparePayrollRunInput> | undefined,
   deps: PayrollCoreDependencies
 ): Promise<PayrollRunDoc> {
+  assertNoPrivilegedClientKeys(input);
   const actor = await resolveVerifiedPayrollActor(auth, deps, input?.tenantId);
   if (!isValidPeriodCode(input?.periodCode)) {
     throw new PayrollCoreError('invalid-argument', 'periodCode must be in YYYY-MM format.');
@@ -404,6 +499,14 @@ export async function executePreparePayrollRun(
     throw new PayrollCoreError('invalid-argument', 'periodEnd must be on or after periodStart.');
   }
 
+  const spannedMonths = enumerateYearMonths(input.periodStart, input.periodEnd);
+  if (spannedMonths.length === 0 || spannedMonths.length > 3) {
+    throw new PayrollCoreError(
+      'invalid-argument',
+      'Payroll period cannot exceed 3 calendar months.'
+    );
+  }
+
   const runId = (deps.generateRunId ?? defaultGenerateRunId)();
   const makerCheck = evaluatePayrollMakerChecker(actor.principal, 'prepare', {
     runId,
@@ -416,8 +519,29 @@ export async function executePreparePayrollRun(
   }
 
   const nowIso = (deps.now ? deps.now() : new Date()).toISOString();
+  const lockKeys = Array.from(new Set([input.periodCode, ...spannedMonths]));
 
   return deps.runTransaction(async (tx) => {
+    for (const key of lockKeys) {
+      const lockId = buildPeriodLockId(actor.tenantId, key);
+      const existingLock = await tx.getPeriodLock(lockId);
+      if (
+        existingLock &&
+        (key === input.periodCode ||
+          doPayrollPeriodsOverlap(
+            existingLock.periodStart,
+            existingLock.periodEnd,
+            input.periodStart!,
+            input.periodEnd!
+          ))
+      ) {
+        throw new PayrollCoreError(
+          'already-exists',
+          `Concurrent or overlapping payroll period conflict with ${existingLock.periodCode} (${existingLock.periodStart} to ${existingLock.periodEnd}).`
+        );
+      }
+    }
+
     const existingRuns = await tx.listTenantPayrollRuns(actor.tenantId);
     const duplicateOrOverlap = existingRuns.find(
       (r) =>
@@ -429,6 +553,19 @@ export async function executePreparePayrollRun(
         'already-exists',
         `A payroll run already exists for overlapping period ${duplicateOrOverlap.periodCode} (${duplicateOrOverlap.periodStart} to ${duplicateOrOverlap.periodEnd}).`
       );
+    }
+
+    for (const key of lockKeys) {
+      const lockId = buildPeriodLockId(actor.tenantId, key);
+      await tx.setPeriodLock({
+        lockId,
+        tenantId: actor.tenantId,
+        runId,
+        periodCode: input.periodCode!,
+        periodStart: input.periodStart!,
+        periodEnd: input.periodEnd!,
+        createdAt: nowIso,
+      });
     }
 
     const run: PayrollRunDoc = {
@@ -446,6 +583,9 @@ export async function executePreparePayrollRun(
       totalNet: 0,
       preparedByUid: actor.uid,
       modifiedByUids: [actor.uid],
+      calculationCount: 0,
+      lastCalculatedAt: null,
+      lastCalculatedByUid: null,
       submittedForReviewAt: null,
       submittedForReviewByUid: null,
       approvedByUid: null,
@@ -495,6 +635,7 @@ export async function executeCalculatePayrollRun(
   input: Partial<CalculatePayrollRunInput> | undefined,
   deps: PayrollCoreDependencies
 ): Promise<CalculatePayrollRunResult> {
+  assertNoPrivilegedClientKeys(input);
   const actor = await resolveVerifiedPayrollActor(auth, deps, input?.tenantId);
   const runId = typeof input?.runId === 'string' ? input.runId.trim() : '';
   if (!runId) {
@@ -524,7 +665,8 @@ export async function executeCalculatePayrollRun(
     }
 
     const structures = await tx.listTenantSalaryStructures(actor.tenantId);
-    const structureByEmp = new Map(structures.map((s) => [s.employeeId, s]));
+    const existingPayslips = await tx.listRunPayslips(actor.tenantId, serverRun.runId);
+    const activePayslipIds = new Set<string>();
 
     let totalGross = 0;
     let totalDeductions = 0;
@@ -537,8 +679,13 @@ export async function executeCalculatePayrollRun(
         ineligibleEmployeeIds.push(emp.employeeId);
         continue;
       }
-      const structure = structureByEmp.get(emp.employeeId);
-      if (!structure || structure.effectiveFrom > serverRun.periodEnd) {
+      const structure = selectEffectiveSalaryStructure(
+        structures,
+        emp.employeeId,
+        serverRun.periodStart,
+        serverRun.periodEnd
+      );
+      if (!structure) {
         ineligibleEmployeeIds.push(emp.employeeId);
         continue;
       }
@@ -554,8 +701,11 @@ export async function executeCalculatePayrollRun(
       totalNet = roundCurrency(totalNet + netPay);
       payslipsGenerated += 1;
 
+      const payslipId = buildPayslipId(serverRun.runId, emp.employeeId);
+      activePayslipIds.add(payslipId);
+
       const payslip: PayslipDoc = {
-        payslipId: buildPayslipId(serverRun.runId, emp.employeeId),
+        payslipId,
         runId: serverRun.runId,
         tenantId: actor.tenantId,
         employeeId: emp.employeeId,
@@ -564,6 +714,8 @@ export async function executeCalculatePayrollRun(
         periodEnd: serverRun.periodEnd,
         stage: 'CALCULATED',
         currency: PAYROLL_CURRENCY,
+        salaryStructureId: structure.structureId,
+        salaryStructureVersion: structure.version ?? 1,
         basicMonthly: structure.basicMonthly,
         allowancesMonthly: structure.allowancesMonthly,
         otherEarningsMonthly: structure.otherEarningsMonthly,
@@ -576,6 +728,13 @@ export async function executeCalculatePayrollRun(
       await tx.setPayslip(payslip);
     }
 
+    // Remove any stale payslips from prior calculations for employees who are no longer eligible
+    for (const stale of existingPayslips) {
+      if (!activePayslipIds.has(stale.payslipId)) {
+        await tx.deletePayslip(stale.payslipId);
+      }
+    }
+
     const nextModified = Array.from(new Set([...serverRun.modifiedByUids, actor.uid]));
     const updatedRun: PayrollRunDoc = {
       ...serverRun,
@@ -586,6 +745,9 @@ export async function executeCalculatePayrollRun(
       totalDeductions,
       totalNet,
       modifiedByUids: nextModified,
+      calculationCount: (serverRun.calculationCount ?? 0) + 1,
+      lastCalculatedAt: nowIso,
+      lastCalculatedByUid: actor.uid,
       submittedForReviewAt: null,
       submittedForReviewByUid: null,
       updatedAt: nowIso,
@@ -610,6 +772,7 @@ export async function executeCalculatePayrollRun(
         },
         metadata: {
           periodCode: updatedRun.periodCode,
+          calculationCount: updatedRun.calculationCount,
           payslipsGenerated,
           ineligibleCount: ineligibleEmployeeIds.length,
         },
@@ -980,7 +1143,7 @@ export async function executeListPayrollRuns(
     tenantId: actor.tenantId,
     stage: stageFilter,
     limit,
-    cursor: input?.cursor ?? null,
+    cursor: validateCursor(input?.cursor),
   });
 }
 
@@ -1006,12 +1169,13 @@ export async function executeListPayslips(
   const limit = Math.max(1, Math.min(100, Number.isFinite(rawLimit) ? rawLimit : 25));
   const runId = typeof input?.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined;
 
+  const cursor = validateCursor(input?.cursor);
   if (canViewAll && runId) {
     const page = await deps.queryPayslips({
       tenantId: actor.tenantId,
       runId,
       limit,
-      cursor: input?.cursor ?? null,
+      cursor,
     });
     return {
       payslips: page.payslips,
@@ -1025,7 +1189,7 @@ export async function executeListPayslips(
     employeeId: actor.employeeId,
     releasedOnly: true,
     limit,
-    cursor: input?.cursor ?? null,
+    cursor,
   });
   return {
     payslips: page.payslips,

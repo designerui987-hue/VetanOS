@@ -4,6 +4,7 @@
  */
 
 import React, { Suspense, lazy, useEffect, useRef } from 'react';
+import { MotionConfig } from 'motion/react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { LandingPage } from './components/LandingPage';
 import { LoginView } from './components/LoginView';
@@ -302,8 +303,10 @@ function VetanOSAppContent() {
 
 export default function App() {
   return (
-    <WorkspaceErrorBoundary>
-      <VetanOSAppContent />
-    </WorkspaceErrorBoundary>
+    <MotionConfig reducedMotion="user">
+      <WorkspaceErrorBoundary>
+        <VetanOSAppContent />
+      </WorkspaceErrorBoundary>
+    </MotionConfig>
   );
 }

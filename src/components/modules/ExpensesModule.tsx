@@ -52,14 +52,14 @@ export function ExpensesModule({ store }: { store: HrmsStore }) {
             <button
               type="button"
               onClick={() => decideClaim(c.id, 'APPROVED')}
-              className="h-[28px] px-2.5 rounded-lg border border-[#e6e7ea] hover:border-[#15803d] text-[12px] font-medium text-[#15803d] cursor-pointer"
+              className="h-[28px] px-2.5 border border-[#e6e7ea] hover:border-[#15803d] text-[12px] font-medium text-[#15803d] cursor-pointer"
             >
               Approve
             </button>
             <button
               type="button"
               onClick={() => decideClaim(c.id, 'REJECTED')}
-              className="h-[28px] px-2.5 rounded-lg border border-[#e6e7ea] hover:border-[#dc2626] text-[12px] font-medium text-[#dc2626] cursor-pointer"
+              className="h-[28px] px-2.5 border border-[#e6e7ea] hover:border-[#dc2626] text-[12px] font-medium text-[#dc2626] cursor-pointer"
             >
               Reject
             </button>

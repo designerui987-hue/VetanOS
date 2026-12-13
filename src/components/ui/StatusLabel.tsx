@@ -27,9 +27,9 @@ const DOT_CLASS: Record<StatusTone, string> = {
 export function StatusLabel({ tone, children, className = '' }: StatusLabelProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[12px] font-medium whitespace-nowrap ${TONE_CLASS[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 border text-[12px] font-medium whitespace-nowrap ${TONE_CLASS[tone]} ${className}`}
     >
-      <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${DOT_CLASS[tone]}`} />
+      <span aria-hidden="true" className={`w-1.5 h-1.5 shrink-0 ${DOT_CLASS[tone]}`} />
       <span>{children}</span>
     </span>
   );

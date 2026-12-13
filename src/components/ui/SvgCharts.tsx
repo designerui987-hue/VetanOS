@@ -27,7 +27,7 @@ export function BarChartCard({
 
   return (
     <div
-      className="rounded-xl border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-4"
+      className="border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-4"
       role="region"
       aria-label={title}
     >
@@ -36,7 +36,7 @@ export function BarChartCard({
         {subtitle && <p className="text-[12.5px] text-[#7b7f8a] m-0 mt-0.5">{subtitle}</p>}
       </div>
       {data.length === 0 ? (
-        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] rounded-lg border border-dashed border-[#e6e7ea]">
+        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] border border-dashed border-[#e6e7ea]">
           {emptyMessage}
         </div>
       ) : (
@@ -53,12 +53,12 @@ export function BarChartCard({
                     {item.hint ? ` · ${item.hint}` : ''}
                   </span>
                 </div>
-                <div className="h-2 w-full rounded-full bg-[#f1f3f5] overflow-hidden">
+                <div className="h-2 w-full bg-[#f1f3f5] overflow-hidden">
                   <motion.div
                     initial={{ width: 0 }}
                     animate={{ width: `${pct}%` }}
                     transition={{ duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }}
-                    className="h-full rounded-full"
+                    className="h-full"
                     style={{ backgroundColor: item.color ?? '#2b8bf2' }}
                   />
                 </div>
@@ -101,7 +101,7 @@ export function DonutChartCard({
 
   return (
     <div
-      className="rounded-xl border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-4"
+      className="border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-4"
       role="region"
       aria-label={title}
     >
@@ -110,7 +110,7 @@ export function DonutChartCard({
         {subtitle && <p className="text-[12.5px] text-[#7b7f8a] m-0 mt-0.5">{subtitle}</p>}
       </div>
       {slices.length === 0 || rawTotal === 0 ? (
-        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] rounded-lg border border-dashed border-[#e6e7ea]">
+        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] border border-dashed border-[#e6e7ea]">
           {emptyMessage}
         </div>
       ) : (
@@ -237,7 +237,7 @@ export function TrendLineChartCard({
 
   return (
     <div
-      className="rounded-xl border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-3"
+      className="border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-3"
       role="region"
       aria-label={title}
     >
@@ -247,7 +247,7 @@ export function TrendLineChartCard({
           {subtitle && <p className="text-[12.5px] text-[#7b7f8a] m-0 mt-0.5">{subtitle}</p>}
         </div>
         {hovered && (
-          <span className="px-2.5 py-0.5 rounded-full bg-[#f2f7fe] border border-[#dbeafe] text-[12px] font-medium text-[#1d4ed8] tabular-nums shrink-0">
+          <span className="px-2.5 py-0.5 bg-[#f2f7fe] border border-[#dbeafe] text-[12px] font-medium text-[#1d4ed8] tabular-nums shrink-0">
             {hovered.label}: {hovered.value.toLocaleString()}
             {unitSuffix}
           </span>
@@ -255,7 +255,7 @@ export function TrendLineChartCard({
       </div>
 
       {points.length === 0 ? (
-        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] rounded-lg border border-dashed border-[#e6e7ea]">
+        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] border border-dashed border-[#e6e7ea]">
           {emptyMessage}
         </div>
       ) : (
@@ -337,7 +337,7 @@ export function ProgressListCard({
 }: ProgressListCardProps) {
   return (
     <div
-      className="rounded-xl border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-4"
+      className="border border-[#e6e7ea] bg-white p-5 shadow-[var(--shadow-card)] space-y-4"
       role="region"
       aria-label={title}
     >
@@ -346,7 +346,7 @@ export function ProgressListCard({
         {subtitle && <p className="text-[12.5px] text-[#7b7f8a] m-0 mt-0.5">{subtitle}</p>}
       </div>
       {items.length === 0 ? (
-        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] rounded-lg border border-dashed border-[#e6e7ea]">
+        <div className="py-6 text-center text-[13px] text-[#7b7f8a] bg-[#fafbfc] border border-dashed border-[#e6e7ea]">
           {emptyMessage}
         </div>
       ) : (
@@ -359,9 +359,9 @@ export function ProgressListCard({
                   <span className="font-medium text-[#14161c] truncate">{item.label}</span>
                   <span className="text-[#4b5563] tabular-nums shrink-0">{item.valueText}</span>
                 </div>
-                <div className="h-2 w-full rounded-full bg-[#f1f3f5] overflow-hidden">
+                <div className="h-2 w-full bg-[#f1f3f5] overflow-hidden">
                   <div
-                    className="h-full rounded-full transition-all duration-300"
+                    className="h-full transition-all duration-300"
                     style={{ width: `${clamped}%`, backgroundColor: item.color ?? '#2b8bf2' }}
                   />
                 </div>

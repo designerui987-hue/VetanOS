@@ -11,11 +11,11 @@ interface CardProps {
 }
 
 const VARIANT_CLASSES: Record<CardVariant, string> = {
-  default: 'rounded-xl bg-white border border-[#e6e7ea] shadow-[var(--shadow-card)]',
+  default: 'bg-white border border-[#e6e7ea] shadow-[var(--shadow-card)]',
   interactive:
-    'rounded-xl bg-white border border-[#e6e7ea] shadow-[var(--shadow-card)] hover:border-[#2b8bf2] hover:bg-[#fafcff] hover:shadow-sm transition-all cursor-pointer',
-  info: 'rounded-xl bg-[#fafbfc] border border-[#e6e7ea]',
-  highlight: 'rounded-xl bg-[#f2f7fe] border border-[#cce2fc]',
+    'bg-white border border-[#e6e7ea] shadow-[var(--shadow-card)] hover:border-[#2b8bf2] hover:bg-[#fafcff] hover:shadow-sm transition-all cursor-pointer',
+  info: 'bg-[#fafbfc] border border-[#e6e7ea]',
+  highlight: 'bg-[#f2f7fe] border border-[#cce2fc]',
 };
 
 const PADDING_CLASSES: Record<NonNullable<CardProps['padding']>, string> = {

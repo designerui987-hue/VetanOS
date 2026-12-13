@@ -180,7 +180,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               <button
                 type="button"
                 onClick={store.clockToggleSelf}
-                className="h-[42px] px-5 rounded-lg border border-[#e6e7ea] bg-white hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                className="h-[42px] px-5 border border-[#e6e7ea] bg-white hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <Clock className="w-4 h-4 text-[#2b8bf2]" />
                 <span>
@@ -196,7 +196,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               <button
                 type="button"
                 onClick={() => store.setActiveModule('payroll')}
-                className="h-[42px] px-5 rounded-lg bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <span>{metrics.canViewOrgPayroll ? 'Open Payroll Cycle' : 'My Payslip'}</span>
                 <ArrowRight className="w-4 h-4" />
@@ -304,7 +304,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-8">
         {/* Left: Actionable Approvals & Payroll Readiness */}
         <div className={metrics.canViewDepartmentChart ? 'xl:col-span-7 space-y-6' : 'xl:col-span-12 space-y-6'}>
-          <div className="rounded-xl border border-[#e6e7ea] bg-white shadow-[var(--shadow-card)] overflow-hidden">
+          <div className="border border-[#e6e7ea] bg-white shadow-[var(--shadow-card)] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
               <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
                 {!store.canApproveLeave

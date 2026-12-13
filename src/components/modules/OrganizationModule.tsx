@@ -109,7 +109,7 @@ export function OrganizationModule({ store }: { store: HrmsStore }) {
             key={loc}
             type="button"
             onClick={() => setLocationFilter(loc)}
-            className={`h-[34px] px-3.5 rounded-lg text-[12.5px] font-medium border cursor-pointer transition-colors ${
+            className={`h-[34px] px-3.5 text-[12.5px] font-medium border cursor-pointer transition-colors ${
               locationFilter === loc
                 ? 'border-[#2b8bf2] bg-[#f5f8fd] text-[#14161c]'
                 : 'border-[#e6e7ea] bg-white text-[#7b7f8a] hover:text-[#14161c]'

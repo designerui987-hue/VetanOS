@@ -86,7 +86,7 @@ export function AssetsModule({ store }: { store: HrmsStore }) {
             key={st}
             type="button"
             onClick={() => setStatusFilter(st)}
-            className={`h-[34px] px-3.5 rounded-lg text-[12.5px] font-medium border cursor-pointer ${
+            className={`h-[34px] px-3.5 text-[12.5px] font-medium border cursor-pointer ${
               statusFilter === st
                 ? 'border-[#2b8bf2] bg-[#f5f8fd] text-[#14161c]'
                 : 'border-[#e6e7ea] bg-white text-[#7b7f8a]'

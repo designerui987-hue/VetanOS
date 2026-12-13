@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
+import { CheckCircle2, ClipboardList, Clock } from 'lucide-react';
 import { DEMO_ONBOARDING_TASKS, type DemoOnboardingTask } from '../../demo/demoSeedExpanded';
 import type { HrmsStore } from '../../state/useHrmsStore';
-import { DataTable, KpiStrip, PageHeader, StatusLabel, type DataTableColumn } from '../ui';
+import {
+  DataTable,
+  KpiStrip,
+  PageHeader,
+  ProgressListCard,
+  StatusLabel,
+  type DataTableColumn,
+} from '../ui';
 
 export function OnboardingModule({ store }: { store: HrmsStore }) {
   const [tasks, setTasks] = useState<DemoOnboardingTask[]>([...DEMO_ONBOARDING_TASKS]);
@@ -58,18 +66,47 @@ export function OnboardingModule({ store }: { store: HrmsStore }) {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={`Demo Preview · ${store.tenantId} · Pre-Boarding & Induction`}
-        title="Onboarding Checklists"
+        eyebrow={`Demo Preview · ${store.tenantId} · New Hire Readiness`}
+        title="Employee Onboarding"
       />
-
       <KpiStrip
         items={[
-          { id: 'total-onb', label: 'Total Tasks', value: String(tasks.length) },
-          { id: 'done-onb', label: 'Completed', value: String(completedCount) },
-          { id: 'pending-onb', label: 'Pending Action', value: String(tasks.length - completedCount) },
+          {
+            id: 'onb-total',
+            label: 'Total Checklist Tasks',
+            icon: <ClipboardList className="w-4 h-4" />,
+            iconTone: 'accent',
+            value: String(tasks.length),
+          },
+          {
+            id: 'onb-done',
+            label: 'Completed Tasks',
+            icon: <CheckCircle2 className="w-4 h-4" />,
+            iconTone: 'ok',
+            value: String(completedCount),
+          },
+          {
+            id: 'onb-pend',
+            label: 'Pending Tasks',
+            icon: <Clock className="w-4 h-4" />,
+            iconTone: 'warn',
+            value: String(tasks.length - completedCount),
+          },
         ]}
       />
-
+      <ProgressListCard
+        title="Onboarding Completion"
+        subtitle="Demo Preview · Click any status badge below to toggle task completion"
+        items={[
+          {
+            id: 'overall-onb',
+            label: 'Overall New Hire Readiness',
+            valueText: `${completedCount} / ${tasks.length} tasks`,
+            percent: tasks.length > 0 ? (completedCount / tasks.length) * 100 : 0,
+            color: '#16a34a',
+          },
+        ]}
+      />
       <DataTable rows={tasks} columns={columns} getRowKey={(t) => t.id} />
     </div>
   );

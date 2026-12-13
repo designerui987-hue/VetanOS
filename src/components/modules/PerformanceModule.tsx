@@ -1,7 +1,15 @@
 import React from 'react';
+import { Award, Target, TrendingUp } from 'lucide-react';
 import { DEMO_GOALS, type DemoGoalOkr } from '../../demo/demoSeedExpanded';
 import type { HrmsStore } from '../../state/useHrmsStore';
-import { DataTable, KpiStrip, PageHeader, StatusLabel, type DataTableColumn } from '../ui';
+import {
+  DataTable,
+  KpiStrip,
+  PageHeader,
+  ProgressListCard,
+  StatusLabel,
+  type DataTableColumn,
+} from '../ui';
 
 export function PerformanceModule({ store }: { store: HrmsStore }) {
   const avgProgress = Math.round(
@@ -52,10 +60,41 @@ export function PerformanceModule({ store }: { store: HrmsStore }) {
 
       <KpiStrip
         items={[
-          { id: 'perf-okrs', label: 'Active OKRs', value: String(DEMO_GOALS.length) },
-          { id: 'perf-avg', label: 'Average Completion', value: `${avgProgress}%` },
-          { id: 'perf-cycle', label: 'Review Cycle', value: 'Q4 2026' },
+          {
+            id: 'perf-okrs',
+            label: 'Active OKRs',
+            icon: <Target className="w-4 h-4" />,
+            iconTone: 'accent',
+            value: String(DEMO_GOALS.length),
+          },
+          {
+            id: 'perf-avg',
+            label: 'Average Completion',
+            icon: <TrendingUp className="w-4 h-4" />,
+            iconTone: 'ok',
+            value: `${avgProgress}%`,
+          },
+          {
+            id: 'perf-cycle',
+            label: 'Review Cycle',
+            icon: <Award className="w-4 h-4" />,
+            iconTone: 'neutral',
+            value: 'Q4 2026',
+          },
         ]}
+      />
+
+      <ProgressListCard
+        title="Goal Completion by Employee"
+        subtitle="Demo Preview · Active review cycle progress"
+        items={DEMO_GOALS.map((g) => ({
+          id: g.id,
+          label: `${g.employeeName} — ${g.objective}`,
+          valueText: `${g.progressPct}%`,
+          percent: g.progressPct,
+          hint: `${g.department} · ${g.rating}`,
+          color: g.rating === 'EXCEEDS' ? '#16a34a' : '#2b8bf2',
+        }))}
       />
 
       <DataTable rows={DEMO_GOALS} columns={columns} getRowKey={(g) => g.id} />

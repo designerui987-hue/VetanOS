@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
+import { CheckCircle2, Laptop, Wrench } from 'lucide-react';
 import { DEMO_ASSETS, type DemoAssetItem } from '../../demo/demoSeedExpanded';
 import type { HrmsStore } from '../../state/useHrmsStore';
-import { DataTable, KpiStrip, PageHeader, StatusLabel, type DataTableColumn } from '../ui';
+import {
+  DataTable,
+  DonutChartCard,
+  KpiStrip,
+  PageHeader,
+  StatusLabel,
+  type DataTableColumn,
+} from '../ui';
 
 export function AssetsModule({ store }: { store: HrmsStore }) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | DemoAssetItem['status']>('ALL');
@@ -37,10 +45,39 @@ export function AssetsModule({ store }: { store: HrmsStore }) {
 
       <KpiStrip
         items={[
-          { id: 'total-assets', label: 'Total Assets', value: String(DEMO_ASSETS.length) },
-          { id: 'assigned-assets', label: 'Assigned', value: String(DEMO_ASSETS.filter((a) => a.status === 'ASSIGNED').length) },
-          { id: 'maint-assets', label: 'In Maintenance', value: String(DEMO_ASSETS.filter((a) => a.status === 'MAINTENANCE').length) },
+          {
+            id: 'total-assets',
+            label: 'Total Assets',
+            icon: <Laptop className="w-4 h-4" />,
+            iconTone: 'accent',
+            value: String(DEMO_ASSETS.length),
+          },
+          {
+            id: 'assigned-assets',
+            label: 'Assigned',
+            icon: <CheckCircle2 className="w-4 h-4" />,
+            iconTone: 'ok',
+            value: String(DEMO_ASSETS.filter((a) => a.status === 'ASSIGNED').length),
+          },
+          {
+            id: 'maint-assets',
+            label: 'In Maintenance',
+            icon: <Wrench className="w-4 h-4" />,
+            iconTone: 'warn',
+            value: String(DEMO_ASSETS.filter((a) => a.status === 'MAINTENANCE').length),
+          },
         ]}
+      />
+
+      <DonutChartCard
+        title="Asset Allocation Overview"
+        subtitle="Demo Preview · Hardware inventory status"
+        slices={[
+          { label: 'Assigned', value: DEMO_ASSETS.filter((a) => a.status === 'ASSIGNED').length, color: '#2b8bf2' },
+          { label: 'In Stock', value: DEMO_ASSETS.filter((a) => a.status === 'IN_STOCK').length, color: '#16a34a' },
+          { label: 'Maintenance', value: DEMO_ASSETS.filter((a) => a.status === 'MAINTENANCE').length, color: '#d97706' },
+        ]}
+        centerLabel="Assets"
       />
 
       <div className="flex flex-wrap gap-2">
@@ -49,7 +86,7 @@ export function AssetsModule({ store }: { store: HrmsStore }) {
             key={st}
             type="button"
             onClick={() => setStatusFilter(st)}
-            className={`h-[34px] px-3.5 text-[12.5px] font-medium border cursor-pointer ${
+            className={`h-[34px] px-3.5 rounded-lg text-[12.5px] font-medium border cursor-pointer ${
               statusFilter === st
                 ? 'border-[#2b8bf2] bg-[#f5f8fd] text-[#14161c]'
                 : 'border-[#e6e7ea] bg-white text-[#7b7f8a]'

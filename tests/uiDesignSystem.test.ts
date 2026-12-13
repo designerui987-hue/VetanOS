@@ -15,12 +15,14 @@ import {
   ModalDialog,
   PageHeader,
   PopoverMenu,
+  ProgressListCard,
   SectionHeader,
   SegmentedControl,
   SkeletonBlock,
   SkeletonKpiStrip,
   SlideOverDrawer,
   StatusLabel,
+  TrendLineChartCard,
   getInitials,
 } from '../src/components/ui';
 
@@ -45,6 +47,8 @@ describe('TASK 06.4 — Global Design System & UI Primitives', () => {
       StatusLabel,
       BarChartCard,
       DonutChartCard,
+      TrendLineChartCard,
+      ProgressListCard,
     ];
     for (const component of primitives) {
       assert.equal(typeof component, 'function');
@@ -65,5 +69,15 @@ describe('TASK 06.4 — Global Design System & UI Primitives', () => {
     assert.ok(css.includes('--shadow-popover:'));
     assert.ok(css.includes('--z-toast: 60;'));
     assert.ok(css.includes('prefers-reduced-motion: reduce'));
+  });
+
+  it('keeps Dashboard analytics charts strictly gated away from Employee self-service scope', () => {
+    const dashSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/modules/DashboardModule.tsx'),
+      'utf8'
+    );
+    assert.ok(dashSrc.includes('!isSelfScope && metrics.canViewDepartmentChart'));
+    assert.ok(dashSrc.includes('TrendLineChartCard'));
+    assert.ok(dashSrc.includes('DonutChartCard'));
   });
 });

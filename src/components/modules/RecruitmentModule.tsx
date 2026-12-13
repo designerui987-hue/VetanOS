@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Briefcase, CheckCircle2, Users } from 'lucide-react';
 import {
   DEMO_CANDIDATES,
   DEMO_REQUISITIONS,
@@ -6,7 +7,14 @@ import {
   type DemoJobRequisition,
 } from '../../demo/demoSeedExpanded';
 import type { HrmsStore } from '../../state/useHrmsStore';
-import { DataTable, KpiStrip, PageHeader, StatusLabel, type DataTableColumn } from '../ui';
+import {
+  DataTable,
+  DonutChartCard,
+  KpiStrip,
+  PageHeader,
+  StatusLabel,
+  type DataTableColumn,
+} from '../ui';
 
 const NEXT_STAGE: Record<DemoCandidate['stage'], DemoCandidate['stage']> = {
   SCREENING: 'TECHNICAL',
@@ -56,7 +64,7 @@ export function RecruitmentModule({ store }: { store: HrmsStore }) {
           <button
             type="button"
             onClick={() => advanceCandidate(c.id)}
-            className="h-[30px] px-2.5 border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12px] font-medium text-[#14161c] cursor-pointer"
+            className="h-[30px] px-2.5 rounded-lg border border-[#e6e7ea] hover:border-[#2b8bf2] text-[12px] font-medium text-[#14161c] cursor-pointer"
           >
             Advance Stage
           </button>
@@ -75,10 +83,40 @@ export function RecruitmentModule({ store }: { store: HrmsStore }) {
 
       <KpiStrip
         items={[
-          { id: 'rec-reqs', label: 'Open Requisitions', value: String(DEMO_REQUISITIONS.length) },
-          { id: 'rec-cands', label: 'Active Candidates', value: String(candidates.length) },
-          { id: 'rec-offers', label: 'Offers Extended', value: String(candidates.filter((c) => c.stage === 'OFFERED').length) },
+          {
+            id: 'rec-reqs',
+            label: 'Open Requisitions',
+            icon: <Briefcase className="w-4 h-4" />,
+            iconTone: 'accent',
+            value: String(DEMO_REQUISITIONS.length),
+          },
+          {
+            id: 'rec-cands',
+            label: 'Active Candidates',
+            icon: <Users className="w-4 h-4" />,
+            iconTone: 'neutral',
+            value: String(candidates.length),
+          },
+          {
+            id: 'rec-offers',
+            label: 'Offers Extended',
+            icon: <CheckCircle2 className="w-4 h-4" />,
+            iconTone: 'ok',
+            value: String(candidates.filter((c) => c.stage === 'OFFERED').length),
+          },
         ]}
+      />
+
+      <DonutChartCard
+        title="Candidate Pipeline Distribution"
+        subtitle="Demo Preview · Active candidates by interview stage"
+        slices={[
+          { label: 'Screening', value: candidates.filter((c) => c.stage === 'SCREENING').length, color: '#6366f1' },
+          { label: 'Technical', value: candidates.filter((c) => c.stage === 'TECHNICAL').length, color: '#2b8bf2' },
+          { label: 'HR Round', value: candidates.filter((c) => c.stage === 'HR_ROUND').length, color: '#d97706' },
+          { label: 'Offered', value: candidates.filter((c) => c.stage === 'OFFERED').length, color: '#16a34a' },
+        ]}
+        centerLabel="Candidates"
       />
 
       <div className="space-y-2">

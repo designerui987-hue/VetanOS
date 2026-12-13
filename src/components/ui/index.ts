@@ -21,5 +21,5 @@ export { SkeletonBlock, SkeletonKpiStrip } from './SkeletonLoader';
 export { SlideOverDrawer } from './SlideOverDrawer';
 export { StatusLabel } from './StatusLabel';
 export type { StatusTone } from './StatusLabel';
-export { BarChartCard, DonutChartCard } from './SvgCharts';
-export type { BarChartDatum, DonutSlice } from './SvgCharts';
+export { BarChartCard, DonutChartCard, ProgressListCard, TrendLineChartCard } from './SvgCharts';
+export type { BarChartDatum, DonutSlice, ProgressListItem, TrendPoint } from './SvgCharts';

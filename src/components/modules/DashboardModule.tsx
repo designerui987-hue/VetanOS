@@ -36,6 +36,7 @@ import {
   KpiStrip,
   PageHeader,
   StatusLabel,
+  TrendLineChartCard,
 } from '../ui';
 
 interface DashboardModuleProps {
@@ -123,6 +124,44 @@ export function DashboardModule({ store }: DashboardModuleProps) {
   const isTeamScope = metrics.scope === 'team';
   const maxDept = Math.max(1, ...metrics.departmentCounts.map((d) => d.count));
 
+  const attendanceTrendPoints = useMemo(() => {
+    if (isSelfScope) return [];
+    const scopedIds = new Set(store.allTenantEmployees.map((e) => e.id));
+    const byDate = new Map<string, Set<string>>();
+    for (const rec of store.attendance) {
+      if (!scopedIds.has(rec.employeeId)) continue;
+      if (rec.status === 'ABSENT') continue;
+      const set = byDate.get(rec.date) ?? new Set<string>();
+      set.add(rec.employeeId);
+      byDate.set(rec.date, set);
+    }
+    return Array.from(byDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-7)
+      .map(([date, set]) => ({
+        label: date.slice(5),
+        value: set.size,
+      }));
+  }, [isSelfScope, store.allTenantEmployees, store.attendance]);
+
+  const workforceStatusSlices = useMemo(() => {
+    if (isSelfScope) return [];
+    const activeOnly = Math.max(
+      0,
+      metrics.scopedEmployeeCount - metrics.probationCount - metrics.onLeaveCount
+    );
+    return [
+      { label: 'Active', value: activeOnly, color: '#2b8bf2' },
+      { label: 'Probation', value: metrics.probationCount, color: '#d97706' },
+      { label: 'On Leave', value: metrics.onLeaveCount, color: '#16a34a' },
+    ];
+  }, [
+    isSelfScope,
+    metrics.onLeaveCount,
+    metrics.probationCount,
+    metrics.scopedEmployeeCount,
+  ]);
+
   const scopeLabel =
     metrics.scope === 'organization'
       ? 'Tenant Organization Scope'
@@ -141,7 +180,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               <button
                 type="button"
                 onClick={store.clockToggleSelf}
-                className="h-[42px] px-5 border border-[#e6e7ea] hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                className="h-[42px] px-5 rounded-lg border border-[#e6e7ea] bg-white hover:border-[#14161c] text-[14px] font-medium text-[#14161c] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <Clock className="w-4 h-4 text-[#2b8bf2]" />
                 <span>
@@ -157,7 +196,7 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               <button
                 type="button"
                 onClick={() => store.setActiveModule('payroll')}
-                className="h-[42px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                className="h-[42px] px-5 rounded-lg bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <span>{metrics.canViewOrgPayroll ? 'Open Payroll Cycle' : 'My Payslip'}</span>
                 <ArrowRight className="w-4 h-4" />
@@ -167,13 +206,15 @@ export function DashboardModule({ store }: DashboardModuleProps) {
         }
       />
 
-      {/* 4-Column Flat Hairline KPI Strip — strictly scoped by TASK 04.1 RBAC */}
+      {/* 4-Column Icon KPI Cards — strictly scoped by TASK 04.1 RBAC */}
       <KpiStrip
         items={[
           isSelfScope
             ? {
                 id: 'self-profile',
                 label: 'Employment Status',
+                icon: <ShieldCheck className="w-4 h-4" />,
+                iconTone: 'ok',
                 value: selfEmp?.status ?? 'ACTIVE',
                 sub: selfEmp
                   ? `${selfEmp.code} · ${selfEmp.department}`
@@ -184,6 +225,8 @@ export function DashboardModule({ store }: DashboardModuleProps) {
             : {
                 id: 'headcount',
                 label: isTeamScope ? 'My Team Headcount' : 'Active Headcount',
+                icon: <Users className="w-4 h-4" />,
+                iconTone: 'accent',
                 value: metrics.scopedEmployeeCount,
                 sub: `${metrics.probationCount} on probation · ${metrics.onLeaveCount} on leave`,
                 onClick: canOpenPeople ? () => store.setActiveModule('people') : undefined,
@@ -195,6 +238,8 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               : isTeamScope
                 ? `Team Attendance (${formatIsoDateDisplay(store.todayIso)})`
                 : `Attendance (${formatIsoDateDisplay(store.todayIso)})`,
+            icon: <Clock className="w-4 h-4" />,
+            iconTone: metrics.presentTodayCount > 0 ? 'ok' : 'warn',
             value: `${metrics.attendancePct}%`,
             sub: isSelfScope
               ? selfAtt?.checkIn
@@ -211,6 +256,8 @@ export function DashboardModule({ store }: DashboardModuleProps) {
               : isTeamScope
                 ? 'Team Pending Approvals'
                 : 'Pending Approvals',
+            icon: <CalendarDays className="w-4 h-4" />,
+            iconTone: totalPending > 0 ? 'warn' : 'neutral',
             value: totalPending,
             sub: `${pendingLeaves.length} leave · ${pendingRegs.length} attendance`,
             subTone: totalPending > 0 ? 'warn' : 'muted',
@@ -221,6 +268,8 @@ export function DashboardModule({ store }: DashboardModuleProps) {
             label: metrics.canViewOrgPayroll
               ? `${store.payrollRun.monthLabel} Net Payout`
               : `${store.payrollRun.monthLabel} My Est. Net`,
+            icon: <TrendingUp className="w-4 h-4" />,
+            iconTone: 'accent',
             value: metrics.canViewOrgPayroll
               ? formatINRCompact(metrics.totalNetPayout)
               : formatINR(metrics.totalNetPayout),
@@ -233,11 +282,29 @@ export function DashboardModule({ store }: DashboardModuleProps) {
         ]}
       />
 
+      {/* Analytics Visualizations (HR/Manager only — never exposed to EMPLOYEE) */}
+      {!isSelfScope && metrics.canViewDepartmentChart && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <TrendLineChartCard
+            title={isTeamScope ? 'Team Attendance Trend' : 'Organization Attendance Trend'}
+            subtitle="Demo Preview · Daily present headcount across recent dates"
+            points={attendanceTrendPoints}
+            unitSuffix=" present"
+          />
+          <DonutChartCard
+            title={isTeamScope ? 'Team Workforce Status' : 'Workforce Status Distribution'}
+            subtitle="Demo Preview · Active, probation, and on-leave breakdown"
+            slices={workforceStatusSlices}
+            centerLabel="Headcount"
+          />
+        </div>
+      )}
+
       {/* Main 2-Column Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-8">
         {/* Left: Actionable Approvals & Payroll Readiness */}
         <div className={metrics.canViewDepartmentChart ? 'xl:col-span-7 space-y-6' : 'xl:col-span-12 space-y-6'}>
-          <div className="border border-[#e6e7ea]">
+          <div className="rounded-xl border border-[#e6e7ea] bg-white shadow-[var(--shadow-card)] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#e6e7ea] flex items-center justify-between">
               <h2 className="text-[15.5px] font-medium text-[#14161c] m-0">
                 {!store.canApproveLeave

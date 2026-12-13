@@ -20,9 +20,9 @@ export function EmptyState({
   bordered = true,
 }: EmptyStateProps) {
   return (
-    <div className={`${bordered ? 'border border-[#e6e7ea] bg-[#fafbfc]/50' : ''} p-8 md:p-10 text-center`}>
+    <div className={`${bordered ? 'rounded-xl border border-[#e6e7ea] bg-white shadow-[var(--shadow-card)]' : ''} p-8 md:p-10 text-center`}>
       {icon && (
-        <div className="w-10 h-10 mx-auto mb-3 border border-[#e6e7ea] bg-white flex items-center justify-center text-[#7b7f8a]">
+        <div className="w-11 h-11 rounded-xl mx-auto mb-3 border border-[#e6e7ea] bg-[#f7f8fa] flex items-center justify-center text-[#7b7f8a]">
           {icon}
         </div>
       )}
@@ -39,8 +39,8 @@ export function EmptyState({
           onClick={onAction}
           className={
             actionVariant === 'primary'
-              ? 'h-[40px] px-5 bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[13.5px] font-medium cursor-pointer transition-colors'
-              : 'h-[38px] px-4 border border-[#e6e7ea] hover:border-[#14161c] text-[13.5px] font-medium text-[#14161c] cursor-pointer transition-colors'
+              ? 'h-[40px] px-5 rounded-lg bg-[#2b8bf2] hover:bg-[#1f78dc] text-white text-[13.5px] font-medium cursor-pointer transition-colors'
+              : 'h-[38px] px-4 rounded-lg border border-[#e6e7ea] hover:border-[#14161c] text-[13.5px] font-medium text-[#14161c] cursor-pointer transition-colors'
           }
         >
           {actionLabel}

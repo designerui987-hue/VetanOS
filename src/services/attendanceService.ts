@@ -287,3 +287,36 @@ export function scopeDemoAttendanceForPrincipal(
   if (!principal.employeeId) return [];
   return tenantAttendance.filter((a) => a.employeeId === principal.employeeId);
 }
+
+export interface EmployeeMetaSummary {
+  displayName: string;
+  department: string;
+}
+
+export function filterAndSortLiveAttendance(
+  records: readonly AttendanceRecordDoc[],
+  employeeMeta: ReadonlyMap<string, EmployeeMetaSummary>,
+  params: {
+    query?: string;
+    department?: string;
+  }
+): AttendanceRecordDoc[] {
+  const q = (params.query ?? '').trim().toLowerCase();
+  const dept = params.department && params.department !== 'ALL' ? params.department : null;
+
+  return records
+    .filter((r) => {
+      const meta = employeeMeta.get(r.employeeId);
+      if (dept && meta?.department !== dept) return false;
+      if (!q) return true;
+      return (
+        r.employeeId.toLowerCase().includes(q) ||
+        (meta?.displayName.toLowerCase().includes(q) ?? false) ||
+        (meta?.department.toLowerCase().includes(q) ?? false)
+      );
+    })
+    .sort((a, b) => {
+      const dateCmp = b.workDate.localeCompare(a.workDate);
+      return dateCmp !== 0 ? dateCmp : a.employeeId.localeCompare(b.employeeId);
+    });
+}
